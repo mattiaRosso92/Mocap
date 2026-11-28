@@ -4,8 +4,8 @@
 % candidates remain available but are never exported as approved beat rates.
 % Optional orchestra_tempo_overrides struct overrides named CFG settings for
 % a reduced run or test without editing this script. Unknown fields error.
-% Execution and automatic acceptance are OFF until the coordinated MATLAB
-% synthetic/real-audio pilot has validated the pinned MIR output contract.
+% Execution defaults OFF. This stage exports candidates for manual beat-level
+% review; it never accepts a tempo automatically or changes motion data.
 
 
 %% BLOCK 0 - SETTINGS, PINNED DEPENDENCY, AND OUTPUT CONTRACT
@@ -27,7 +27,7 @@ CFG.recordings = strings(0,1);
 CFG.segment_labels = strings(0,1);
 CFG.run_flag = false;
 CFG.overwrite_flag = false;
-CFG.enable_automatic_acceptance_flag = false;
+CFG.enable_automatic_acceptance_flag = false; % True requires a later reviewed acceptance workflow.
 
 % These are audio-analysis settings, not changes to the supplied motion.
 % Mean stereo channels, then antialias-resample to limit MIR memory use.
@@ -36,11 +36,11 @@ CFG.frame_seconds = 8;
 CFG.hop_seconds = 1;
 CFG.bounds_bpm = [40 300]; % Includes the score's 244 BPM; no section priors.
 CFG.ncandidates = 3;
-CFG.track_tolerance = .1;
 CFG.peak_contrast = .1;
 
 % Conservative, explicit screening rules; these are not confidence levels.
-% A candidate with unstable/ambiguous metrical level requires review.
+% These screen descriptive candidates; passing is not beat-level acceptance.
+% Windows are complete waveform excerpts; MIR Frame and Track are not used.
 CFG.min_audio_seconds = 4;
 CFG.min_valid_frames = 3;
 CFG.min_valid_fraction = .8;
@@ -78,7 +78,7 @@ for settingi = 1:numel(fraction_settings)
     validateattributes(CFG.(fraction_settings{settingi}),{'numeric'}, ...
         {'scalar','real','finite','>=',0,'<=',1});
 end
-positive_settings = {'track_tolerance','min_audio_seconds','min_rms'};
+positive_settings = {'min_audio_seconds','min_rms','peak_contrast'};
 for settingi = 1:numel(positive_settings)
     validateattributes(CFG.(positive_settings{settingi}),{'numeric'}, ...
         {'scalar','real','finite','positive'});
@@ -86,6 +86,12 @@ end
 validateattributes(CFG.run_flag,{'logical'},{'scalar'});
 validateattributes(CFG.overwrite_flag,{'logical'},{'scalar'});
 validateattributes(CFG.enable_automatic_acceptance_flag,{'logical'},{'scalar'});
+assert(~CFG.enable_automatic_acceptance_flag, ...
+    'OrchestraTempo:ManualReviewRequired', ...
+    ['Automatic acceptance is disabled for this candidate workflow. ' ...
+     'A subsequent acceptance step must record a manual musical beat-level review.']);
+assert(CFG.ncandidates <= 3,'OrchestraTempo:CandidateCount', ...
+    'This workflow retains at most three MIR candidates per analysis window.');
 assert(strcmp(CFG.mir_commit,'71d6265151ec4f6bd24773e1412193c4ab9ef972'), ...
     'OrchestraTempo:UnverifiedMIRRevision','This stage requires the audited MIR revision.');
 assert(isfile(fullfile(CFG.mir_path,'mirtempo.m')), ...
@@ -114,7 +120,8 @@ script_sha256 = orchestra_tempo_sha256([tempo_script_file '.m']);
 % Only calculation settings enter the cache route; selections do not.
 tempo_settings = rmfield(CFG,{'data_path','annotations_file','mir_path', ...
     'output_path','pieces','recordings','segment_labels','run_flag','overwrite_flag'});
-tempo_settings.contract_version = 1;
+tempo_settings.contract_version = 2;
+tempo_settings.window_policy = "complete_waveform_windows_no_padding_or_tracking";
 tempo_settings.mirtempo_sha256 = mirtempo_sha256;
 tempo_settings.script_sha256 = script_sha256;
 signature_engine = java.security.MessageDigest.getInstance('SHA-256');
@@ -159,19 +166,35 @@ empty_tempo = struct('piece',"",'recording',"",'segment_index',NaN, ...
     'manifest_file',"",'manifest_sha256',"",'source_csv',"", ...
     'manifest_start_s',NaN,'manifest_end_s',NaN, ...
     'source_audio_srate',NaN,'audio_duration_s',NaN,'audio_channels',NaN, ...
+    'analysis_srate',CFG.analysis_srate,'analysis_npnts',0, ...
+    'analysis_duration_s',NaN,'window_samples',round(CFG.frame_seconds*CFG.analysis_srate), ...
+    'hop_samples',round(CFG.hop_seconds*CFG.analysis_srate), ...
     'score_prior_bpm_range',[NaN NaN], ...
     'score_prior_policy',"piece_context_only_not_applied_to_old_segments", ...
     'bounds_bpm',CFG.bounds_bpm,'tempo_bpm_candidate',NaN, ...
     'beat_hz_candidate',NaN,'tempo_bpm',NaN,'beat_hz',NaN, ...
     'eligible_flag',false,'status',"not_selected",'review_reasons',strings(0,1), ...
-    'frame_times_s',zeros(1,0),'frame_bpm',zeros(1,0), ...
-    'candidate_bpm',zeros(CFG.ncandidates,0), ...
-    'candidate_strength',zeros(CFG.ncandidates,0), ...
+    'manual_review_required_flag',true,'screening_pass_flag',false, ...
+    'whole_candidate_bpm',nan(CFG.ncandidates,1), ...
+    'whole_candidate_strength',nan(CFG.ncandidates,1),'whole_primary_bpm',NaN, ...
+    'whole_analysis_status',"not_run",'whole_octave_ambiguity_flag',false, ...
+    'whole_multiple_level_ambiguity_flag',false,'whole_competing_peak_flag',false, ...
+    'whole_window_relative_difference',NaN, ...
+    'window_start_sample',zeros(1,0),'window_end_sample_exclusive',zeros(1,0), ...
+    'window_start_s',zeros(1,0),'window_end_s',zeros(1,0), ...
+    'frame_times_s',zeros(1,0),'frame_bpm',zeros(1,0),'window_rms',zeros(1,0), ...
+    'window_status',strings(1,0),'candidate_bpm',zeros(CFG.ncandidates,0), ...
+    'candidate_strength',zeros(CFG.ncandidates,0),'primary_median_bpm',NaN, ...
     'valid_fraction',NaN,'relative_mad',NaN,'relative_range',NaN, ...
     'candidate_diagnostics_fraction',NaN,'octave_ambiguity_fraction',NaN, ...
+    'multiple_level_ambiguity_fraction',NaN,'competing_peak_fraction',NaN, ...
+    'window_octave_ambiguity_flag',false(1,0), ...
+    'window_multiple_level_ambiguity_flag',false(1,0), ...
+    'window_competing_peak_flag',false(1,0), ...
     'nvalid_frames',0,'nframes',0,'audio_rms',NaN, ...
-    'method',"mirtempo_spectralflux_autocor_tracked_median", ...
-    'representative_rule',"median_of_finite_in_range_tracked_frame_bpms", ...
+    'method',"mirtempo_spectralflux_autocor_explicit_windows_untracked", ...
+    'representative_rule',"window_primary_median_only_if_stable_and_unambiguous_manual_review_still_required", ...
+    'window_time_reference',"resampled_waveform_half_open_intervals_relative_to_WAV_start", ...
     'mir_commit',string(CFG.mir_commit),'mirtempo_sha256',string(mirtempo_sha256), ...
     'settings_signature',string(tempo_signature),'cache_file',"", ...
     'elapsed_seconds',NaN,'mir_messages',"");
@@ -223,7 +246,7 @@ for manifesti = 1:numel(manifest_paths)
 end
 
 
-%% BLOCK 2 - FRAMEWISE MIR ESTIMATION, AMBIGUITY SCREENING, AND CACHE
+%% BLOCK 2 - WHOLE-WAV AND EXPLICIT-WINDOW CANDIDATES, REVIEW, AND CACHE
 
 if CFG.run_flag
     if ~isfolder(tempo_results_path), mkdir(tempo_results_path); end
@@ -283,136 +306,210 @@ if CFG.run_flag
         clear audio_data
         this_tempo.audio_rms = sqrt(mean(audio_mono.^2,1));
         reasons = strings(0,1);
+        if this_tempo.audio_duration_s < CFG.frame_seconds
+            reasons(end+1,1) = "short_clip_whole_estimate_only";
+        end
         if this_tempo.audio_duration_s < CFG.min_audio_seconds
-            reasons(end+1,1) = "too_short_for_tempo";
+            reasons(end+1,1) = "too_short_for_reliable_tempo";
         end
         if this_tempo.audio_rms < CFG.min_rms
             reasons(end+1,1) = "near_silent_audio";
         end
+        if audio_srate ~= CFG.analysis_srate
+            audio_mono = resample(audio_mono,CFG.analysis_srate,audio_srate);
+        end
+        this_tempo.analysis_npnts = numel(audio_mono);
+        this_tempo.analysis_duration_s = numel(audio_mono)/CFG.analysis_srate;
+        nwindow = this_tempo.window_samples;
+        nhop = this_tempo.hop_samples;
+        assert(nwindow >= 1 && nhop >= 1,'OrchestraTempo:InvalidWindowSamples', ...
+            'Window and hop must each span at least one analysis sample.');
+        % One-based sample indices; ends are exclusive. Only complete windows
+        % are analyzed, with no padded/short tail and no frames for short WAVs.
+        if this_tempo.audio_duration_s >= CFG.frame_seconds && numel(audio_mono) >= nwindow
+            this_tempo.window_start_sample = 1:nhop:(numel(audio_mono)-nwindow+1);
+        end
+        this_tempo.window_end_sample_exclusive = this_tempo.window_start_sample+nwindow;
+        this_tempo.window_start_s = (this_tempo.window_start_sample-1)/CFG.analysis_srate;
+        this_tempo.window_end_s = (this_tempo.window_end_sample_exclusive-1)/CFG.analysis_srate;
+        this_tempo.frame_times_s = (this_tempo.window_start_s+this_tempo.window_end_s)/2;
+        this_tempo.nframes = numel(this_tempo.frame_times_s);
+        this_tempo.candidate_bpm = nan(CFG.ncandidates,this_tempo.nframes); % [candidate x window].
+        this_tempo.candidate_strength = nan(CFG.ncandidates,this_tempo.nframes);
+        this_tempo.window_rms = nan(1,this_tempo.nframes);
+        this_tempo.window_status = repmat("not_run",1,this_tempo.nframes);
+        analysis_messages = strings(this_tempo.nframes+1,1);
 
-        if isempty(reasons)
-            if audio_srate ~= CFG.analysis_srate
-                audio_mono = resample(audio_mono,CFG.analysis_srate,audio_srate);
+        % Analysis 1 is the entire WAV; subsequent analyses are exact waveform
+        % excerpts. MIR's inherited FramePos is intentionally never consumed.
+        for analysisi = 1:this_tempo.nframes+1
+            if analysisi == 1
+                this_audio = audio_mono;
+            else
+                framei = analysisi-1;
+                idx_samples = this_tempo.window_start_sample(framei): ...
+                    this_tempo.window_end_sample_exclusive(framei)-1;
+                this_audio = audio_mono(idx_samples);
+                this_tempo.window_rms(framei) = sqrt(mean(this_audio.^2,1));
             end
-            this_frame_seconds = min(CFG.frame_seconds, ...
-                numel(audio_mono)/CFG.analysis_srate);
-            hop_fraction = CFG.hop_seconds/this_frame_seconds;
-            audio_object = miraudio(audio_mono,CFG.analysis_srate);
-            % Spectral flux avoids external gammatone dependencies. Turning
-            % off resonance avoids an implicit preference for 120 BPM.
-            % Enhanced=0 is explicit because Track disables it internally.
-            candidate_log = evalc(['[tempo_candidates,periodicity] = mirtempo(audio_object,' ...
-                '''SpectralFlux'',''Autocor'',''Frame'',this_frame_seconds,hop_fraction,' ...
-                '''Min'',CFG.bounds_bpm(1),''Max'',CFG.bounds_bpm(2),' ...
-                '''Total'',CFG.ncandidates,''Enhanced'',0,''Resonance'',0,' ...
-                '''Contrast'',CFG.peak_contrast);']);
-            tracked_log = evalc(['[tempo_tracked,tracked_periodicity] = mirtempo(periodicity,' ...
-                '''Track'',CFG.track_tolerance,''Total'',1,' ...
-                '''Min'',CFG.bounds_bpm(1),''Max'',CFG.bounds_bpm(2),' ...
-                '''Enhanced'',0,''Resonance'',0,''Contrast'',CFG.peak_contrast);']);
-            this_tempo.mir_messages = string([candidate_log tracked_log]);
-            frame_position = get(tempo_candidates,'FramePos');
-            while iscell(frame_position) && numel(frame_position) == 1
-                frame_position = frame_position{1};
+            this_status = "estimated";
+            this_bpm = zeros(0,1);
+            this_strength = zeros(0,1);
+            if sqrt(mean(this_audio.^2,1)) < CFG.min_rms
+                this_status = "near_silent_audio";
+            elseif numel(this_audio) < ceil(.1*CFG.analysis_srate)
+                % Spectral flux needs successive 50-ms windows. This guard
+                % concerns unavailable onset samples, not a tempo of zero.
+                this_status = "insufficient_onset_samples";
+            else
+                audio_object = miraudio(this_audio,CFG.analysis_srate);
+                analysis_messages(analysisi) = string(evalc( ...
+                    ['[tempo_candidates,periodicity] = mirtempo(audio_object,' ...
+                    '''SpectralFlux'',''Autocor'',''Min'',CFG.bounds_bpm(1),' ...
+                    '''Max'',CFG.bounds_bpm(2),''Total'',CFG.ncandidates,' ...
+                    '''Enhanced'',0,''Resonance'',0,''Contrast'',CFG.peak_contrast);']));
+                this_bpm = mirgetdata(tempo_candidates);
+                this_strength = get(periodicity,'PeakPreciseVal');
+                while iscell(this_strength) && numel(this_strength) == 1
+                    this_strength = this_strength{1};
+                end
+                % MIR represents no detected tempo by NaN but no peak values.
+                if isempty(this_strength) && isnumeric(this_bpm) && all(isnan(this_bpm),'all')
+                    this_bpm = zeros(0,1);
+                    this_strength = zeros(0,1);
+                end
+                assert(isnumeric(this_bpm) && isnumeric(this_strength) && ...
+                    (isempty(this_bpm) || isvector(this_bpm)) && ...
+                    (isempty(this_strength) || isvector(this_strength)) && ...
+                    numel(this_bpm) == numel(this_strength) && ...
+                    numel(this_bpm) <= CFG.ncandidates && ...
+                    all(isfinite(this_bpm) | isnan(this_bpm),'all') && ...
+                    all(isfinite(this_strength) | isnan(this_strength),'all'), ...
+                    'OrchestraTempo:UnexpectedMIRShape', ...
+                    'Expected up to %d matched untracked BPM/strength values for waveform excerpt %d: %s.', ...
+                    CFG.ncandidates,analysisi,audio_file);
+                this_bpm = this_bpm(:);
+                this_strength = this_strength(:);
+                if isempty(this_bpm) || ~any(isfinite(this_bpm))
+                    this_status = "no_periodicity_peak";
+                end
+                clear audio_object tempo_candidates periodicity
             end
-            assert(isnumeric(frame_position) && size(frame_position,1) == 2, ...
-                'OrchestraTempo:UnexpectedMIRShape','Expected 2-by-frame MIR frame positions.');
-            this_tempo.frame_times_s = mean(frame_position,1);
-            this_tempo.nframes = size(frame_position,2);
-            assert(all(isfinite(frame_position),'all') && ...
-                all(diff(this_tempo.frame_times_s) > 0) && ...
-                all(this_tempo.frame_times_s >= 0) && ...
-                all(this_tempo.frame_times_s <= this_tempo.audio_duration_s + 1/CFG.analysis_srate), ...
-                'OrchestraTempo:UnexpectedMIRTime','Invalid MIR audio-frame timestamps.');
-            candidate_bpm = mirgetdata(tempo_candidates);
-            tracked_bpm = mirgetdata(tempo_tracked);
-            assert(isnumeric(candidate_bpm) && size(candidate_bpm,2) == this_tempo.nframes && ...
-                size(candidate_bpm,1) <= CFG.ncandidates && ...
-                isnumeric(tracked_bpm) && numel(tracked_bpm) == this_tempo.nframes, ...
-                'OrchestraTempo:UnexpectedMIRShape','Unexpected candidate/tracked tempo dimensions.');
-            this_tempo.candidate_bpm = nan(CFG.ncandidates,this_tempo.nframes);
-            this_tempo.candidate_bpm(1:size(candidate_bpm,1),:) = candidate_bpm;
-            this_tempo.frame_bpm = reshape(tracked_bpm,1,this_tempo.nframes);
-            peak_strength = get(periodicity,'PeakPreciseVal');
-            peak_strength = peak_strength{1}{1}; % one input file, one segment.
-            assert(iscell(peak_strength) && numel(peak_strength) == this_tempo.nframes, ...
-                'OrchestraTempo:UnexpectedMIRShape','Unexpected MIR per-frame peak strengths.');
-            this_tempo.candidate_strength = nan(CFG.ncandidates,this_tempo.nframes);
-            for framei = 1:this_tempo.nframes
-                this_strength = peak_strength{framei};
-                assert(numel(this_strength) <= CFG.ncandidates, ...
-                    'OrchestraTempo:UnexpectedMIRShape','Too many MIR peak strengths.');
-                this_tempo.candidate_strength(1:numel(this_strength),framei) = this_strength(:);
+            if analysisi == 1
+                this_tempo.whole_candidate_bpm(1:numel(this_bpm)) = this_bpm;
+                this_tempo.whole_candidate_strength(1:numel(this_strength)) = this_strength;
+                this_tempo.whole_analysis_status = this_status;
+            else
+                this_tempo.candidate_bpm(1:numel(this_bpm),framei) = this_bpm;
+                this_tempo.candidate_strength(1:numel(this_strength),framei) = this_strength;
+                this_tempo.window_status(framei) = this_status;
             end
-            mask_valid = isfinite(this_tempo.frame_bpm) & ...
-                this_tempo.frame_bpm >= CFG.bounds_bpm(1) & ...
-                this_tempo.frame_bpm <= CFG.bounds_bpm(2);
-            this_tempo.nvalid_frames = nnz(mask_valid);
+        end
+        this_tempo.mir_messages = join(analysis_messages,newline);
+        this_tempo.whole_primary_bpm = this_tempo.whole_candidate_bpm(1);
+        this_tempo.frame_bpm = this_tempo.candidate_bpm(1,:); % Strongest untracked candidate, not a beat decision.
+        mask_valid = isfinite(this_tempo.frame_bpm) & ...
+            this_tempo.frame_bpm >= CFG.bounds_bpm(1) & ...
+            this_tempo.frame_bpm <= CFG.bounds_bpm(2);
+        this_tempo.nvalid_frames = nnz(mask_valid);
+        if this_tempo.nframes > 0
             this_tempo.valid_fraction = mean(mask_valid,2);
-            if this_tempo.nvalid_frames > 0
-                this_tempo.tempo_bpm_candidate = median(this_tempo.frame_bpm(mask_valid),2);
-                this_tempo.beat_hz_candidate = this_tempo.tempo_bpm_candidate/60;
-                this_tempo.relative_mad = median(abs(this_tempo.frame_bpm(mask_valid) - ...
-                    this_tempo.tempo_bpm_candidate),2)/this_tempo.tempo_bpm_candidate;
-                this_tempo.relative_range = (max(this_tempo.frame_bpm(mask_valid)) - ...
-                    min(this_tempo.frame_bpm(mask_valid)))/this_tempo.tempo_bpm_candidate;
-                mask_diagnostics = any(isfinite(this_tempo.candidate_bpm) & ...
-                    isfinite(this_tempo.candidate_strength) & this_tempo.candidate_strength > 0,1);
-                this_tempo.candidate_diagnostics_fraction = ...
-                    nnz(mask_diagnostics & mask_valid)/this_tempo.nvalid_frames;
-            end
-
-            % Count frames with a strong competing half/double-tempo peak.
-            % This screening statistic is not a confidence probability.
-            mask_octave_ambiguous = false(1,this_tempo.nframes);
-            for framei = find(mask_valid)
-                candidate_ratio = this_tempo.candidate_bpm(:,framei)/this_tempo.frame_bpm(framei);
-                mask_octave = abs(candidate_ratio/.5-1) <= CFG.octave_relative_tolerance | ...
-                    abs(candidate_ratio/2-1) <= CFG.octave_relative_tolerance;
-                strongest_peak = max(this_tempo.candidate_strength(:,framei),[],'omitnan');
-                mask_strong = this_tempo.candidate_strength(:,framei) >= ...
-                    CFG.competing_peak_ratio*strongest_peak;
-                mask_octave_ambiguous(framei) = any(mask_octave & mask_strong);
-            end
-            if this_tempo.nvalid_frames > 0
-                this_tempo.octave_ambiguity_fraction = ...
-                    nnz(mask_octave_ambiguous & mask_valid)/this_tempo.nvalid_frames;
-            end
-            if this_tempo.nvalid_frames < CFG.min_valid_frames
-                reasons(end+1,1) = "insufficient_valid_frames";
-            end
-            if this_tempo.valid_fraction < CFG.min_valid_fraction
-                reasons(end+1,1) = "low_tempo_coverage";
-            end
-            if ~isfinite(this_tempo.relative_mad) || this_tempo.relative_mad > CFG.max_relative_mad || ...
-                    this_tempo.relative_range > CFG.max_relative_range
-                reasons(end+1,1) = "variable_or_missing_tempo";
-            end
-            if ~isfinite(this_tempo.candidate_diagnostics_fraction) || ...
-                    this_tempo.candidate_diagnostics_fraction < CFG.min_valid_fraction
-                reasons(end+1,1) = "insufficient_periodicity_diagnostics";
-            end
-            if this_tempo.octave_ambiguity_fraction >= CFG.max_octave_ambiguity_fraction
-                reasons(end+1,1) = "half_double_tempo_ambiguity";
-            end
-            if this_tempo.tempo_bpm_candidate <= CFG.bounds_bpm(1)*(1+CFG.boundary_fraction) || ...
-                    this_tempo.tempo_bpm_candidate >= CFG.bounds_bpm(2)*(1-CFG.boundary_fraction)
-                reasons(end+1,1) = "tempo_near_search_boundary";
-            end
-            clear audio_object tempo_candidates tempo_tracked periodicity tracked_periodicity
+        end
+        if this_tempo.nvalid_frames > 0
+            this_tempo.primary_median_bpm = median(this_tempo.frame_bpm(mask_valid),2);
+            this_tempo.relative_mad = median(abs(this_tempo.frame_bpm(mask_valid) - ...
+                this_tempo.primary_median_bpm),2)/this_tempo.primary_median_bpm;
+            this_tempo.relative_range = (max(this_tempo.frame_bpm(mask_valid)) - ...
+                min(this_tempo.frame_bpm(mask_valid)))/this_tempo.primary_median_bpm;
+            mask_diagnostics = any(isfinite(this_tempo.candidate_bpm) & ...
+                isfinite(this_tempo.candidate_strength) & this_tempo.candidate_strength > 0,1);
+            this_tempo.candidate_diagnostics_fraction = ...
+                nnz(mask_diagnostics & mask_valid)/this_tempo.nvalid_frames;
         end
 
-        if ~CFG.enable_automatic_acceptance_flag
-            reasons(end+1,1) = "automatic_acceptance_disabled";
+        % Inspect all alternatives without moving them to a preferred octave.
+        % The whole-clip and window flags are distinct, with relative peak
+        % strengths as screening statistics, never confidence probabilities.
+        all_candidates = [this_tempo.whole_candidate_bpm this_tempo.candidate_bpm];
+        all_strengths = [this_tempo.whole_candidate_strength this_tempo.candidate_strength];
+        mask_octave = false(1,this_tempo.nframes+1);
+        mask_multiple_level = false(1,this_tempo.nframes+1);
+        mask_competing = false(1,this_tempo.nframes+1);
+        for analysisi = 1:this_tempo.nframes+1
+            primary_bpm = all_candidates(1,analysisi);
+            if ~isfinite(primary_bpm) || primary_bpm <= 0, continue; end
+            candidate_ratio = all_candidates(:,analysisi)/primary_bpm;
+            strongest_peak = max(all_strengths(:,analysisi),[],'omitnan');
+            mask_strong = isfinite(all_strengths(:,analysisi)) & strongest_peak > 0 & ...
+                all_strengths(:,analysisi) >= CFG.competing_peak_ratio*strongest_peak;
+            mask_other = abs(candidate_ratio-1) > CFG.octave_relative_tolerance;
+            mask_half_double = abs(candidate_ratio/.5-1) <= CFG.octave_relative_tolerance | ...
+                abs(candidate_ratio/2-1) <= CFG.octave_relative_tolerance;
+            mask_other_multiple = any(abs(candidate_ratio./[1/3 2/3 1.5 3]-1) <= ...
+                CFG.octave_relative_tolerance,2);
+            mask_octave(analysisi) = any(mask_half_double & mask_strong);
+            mask_multiple_level(analysisi) = any((mask_half_double | mask_other_multiple) & mask_strong);
+            mask_competing(analysisi) = any(mask_other & mask_strong);
         end
+        this_tempo.whole_octave_ambiguity_flag = mask_octave(1);
+        this_tempo.whole_multiple_level_ambiguity_flag = mask_multiple_level(1);
+        this_tempo.whole_competing_peak_flag = mask_competing(1);
+        this_tempo.window_octave_ambiguity_flag = mask_octave(2:end);
+        this_tempo.window_multiple_level_ambiguity_flag = mask_multiple_level(2:end);
+        this_tempo.window_competing_peak_flag = mask_competing(2:end);
+        if this_tempo.nvalid_frames > 0
+            this_tempo.octave_ambiguity_fraction = nnz(mask_octave(2:end) & mask_valid)/this_tempo.nvalid_frames;
+            this_tempo.multiple_level_ambiguity_fraction = nnz(mask_multiple_level(2:end) & mask_valid)/this_tempo.nvalid_frames;
+            this_tempo.competing_peak_fraction = nnz(mask_competing(2:end) & mask_valid)/this_tempo.nvalid_frames;
+            this_tempo.whole_window_relative_difference = ...
+                abs(this_tempo.whole_primary_bpm-this_tempo.primary_median_bpm)/this_tempo.primary_median_bpm;
+        end
+        if this_tempo.nvalid_frames < CFG.min_valid_frames
+            reasons(end+1,1) = "insufficient_valid_windows";
+        end
+        if ~isfinite(this_tempo.valid_fraction) || this_tempo.valid_fraction < CFG.min_valid_fraction
+            reasons(end+1,1) = "low_tempo_coverage";
+        end
+        if ~isfinite(this_tempo.relative_mad) || this_tempo.relative_mad > CFG.max_relative_mad || ...
+                this_tempo.relative_range > CFG.max_relative_range
+            reasons(end+1,1) = "variable_or_missing_tempo";
+        end
+        if ~isfinite(this_tempo.candidate_diagnostics_fraction) || ...
+                this_tempo.candidate_diagnostics_fraction < CFG.min_valid_fraction
+            reasons(end+1,1) = "insufficient_periodicity_diagnostics";
+        end
+        if this_tempo.whole_octave_ambiguity_flag || ...
+                this_tempo.octave_ambiguity_fraction > CFG.max_octave_ambiguity_fraction
+            reasons(end+1,1) = "half_double_tempo_ambiguity";
+        end
+        if this_tempo.whole_multiple_level_ambiguity_flag || ...
+                this_tempo.multiple_level_ambiguity_fraction > CFG.max_octave_ambiguity_fraction
+            reasons(end+1,1) = "multiple_beat_level_ambiguity";
+        end
+        if this_tempo.whole_competing_peak_flag || ...
+                this_tempo.competing_peak_fraction > CFG.max_octave_ambiguity_fraction
+            reasons(end+1,1) = "competing_periodicity_peaks";
+        end
+        if ~isfinite(this_tempo.whole_window_relative_difference) || ...
+                this_tempo.whole_window_relative_difference > CFG.max_relative_mad
+            reasons(end+1,1) = "whole_window_disagreement_or_missing";
+        end
+        primary_candidates = [this_tempo.whole_primary_bpm this_tempo.frame_bpm];
+        if any(primary_candidates <= CFG.bounds_bpm(1)*(1+CFG.boundary_fraction) | ...
+                primary_candidates >= CFG.bounds_bpm(2)*(1-CFG.boundary_fraction))
+            reasons(end+1,1) = "tempo_near_search_boundary";
+        end
+        this_tempo.screening_pass_flag = isempty(reasons);
+        if this_tempo.screening_pass_flag
+            this_tempo.tempo_bpm_candidate = this_tempo.primary_median_bpm;
+            this_tempo.beat_hz_candidate = this_tempo.tempo_bpm_candidate/60;
+        end
+        % A stable periodicity is not proof of the musically intended beat.
+        % Acceptance fields remain NaN/false; subsequent manual review must
+        % name the chosen beat level and retain these original diagnostics.
+        reasons(end+1,1) = "manual_beat_level_review_required";
         this_tempo.review_reasons = reasons;
         this_tempo.status = "needs_review";
-        if isempty(reasons) && isfinite(this_tempo.beat_hz_candidate)
-            this_tempo.status = "accepted";
-            this_tempo.eligible_flag = true;
-            this_tempo.tempo_bpm = this_tempo.tempo_bpm_candidate;
-            this_tempo.beat_hz = this_tempo.beat_hz_candidate;
-        end
         this_tempo.elapsed_seconds = toc(observation_timer);
         TEMPO(observationi) = this_tempo;
         if ~isfolder(cache_folder), mkdir(cache_folder); end
@@ -435,7 +532,8 @@ if CFG.run_flag
         'score_prior_policy',"piece_context_only_not_applied_to_old_segments", ...
         'annotations_file',string(CFG.annotations_file),'annotations_sha256',annotations_sha256, ...
         'audio_motion_alignment_status',"unresolved_independent_of_audio_tempo", ...
-        'acceptance_policy',"automatic_screening_not_manual_beat_validation", ...
+        'acceptance_policy',"manual_beat_level_review_required_no_automatic_acceptance", ...
+        'estimation_contract_version',2, ...
         'complete_flag',~any([TEMPO.status] == "not_selected"), ...
         'settings_signature',string(tempo_signature),'settings',tempo_settings, ...
         'mir_repository',"https://github.com/olivierlar/mirtoolbox", ...

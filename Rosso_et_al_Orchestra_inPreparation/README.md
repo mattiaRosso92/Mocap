@@ -213,32 +213,53 @@ before use. Third-party source is not modified. This dependency and its
 provenance manifest must be present locally; they are not committed with
 private study outputs.
 
-The configured method estimates framewise tempo with `mirtempo` using
-spectral flux, autocorrelation and tracking, searching 40–300 BPM. Stereo
-audio is averaged and antialias-resampled to 11025 Hz for this audio stage
-only. Eight-second windows advance by one second. The representative tempo
-is the median of finite, in-range tracked BPM values; `beat_hz=BPM/60`.
-Candidates, framewise estimates, peak strengths, source hashes and screening
-reasons remain available in resumable per-segment caches and the tempo
-catalog. Half/double-tempo ambiguity, instability, insufficient coverage,
-silence and short input remain explicit review states, never zero tempos.
-Three valid frames are required, so many clips below approximately ten
-seconds will remain ineligible despite the four-second minimum input.
+The method calls untracked `mirtempo` with spectral flux and autocorrelation,
+searching 40–300 BPM by default. Stereo audio is averaged and
+antialias-resampled to 11025 Hz for this audio stage only. The study script
+constructs complete eight-second waveform excerpts at one-second hops and
+analyzes each independently, plus the whole WAV. It does not use MIR's
+`Frame`, `Track`, or inherited `FramePos`. Sample bounds and timestamps come
+directly from the resampled waveform; windows are half-open intervals from
+the WAV start, with no padded or incomplete tail.
 
-Both tempo execution and automatic acceptance default to **off**. The
-28 November 2026 synthetic validation stopped this stage: a known 120-BPM
-pulse returned scalar candidates/tracking alongside 1278 frame timestamps;
-the untracked candidate was 119.988 BPM but the tracked value was 129.737 BPM.
-The shape guard failed before acceptance. Three other tempo tests passed,
-but no real-audio tempo analysis or beat-normalized study cores were run.
-The user deferred task 3 for discussion after this failure. Execution stays
-disabled; the beat-grid integration is tested scaffolding for a future
-validated tempo catalog.
-The configured MIR path requires further investigation or a separately
-agreed alternative; do not relax the tests or enable it for inference.
-Diagnostics are retained in the ignored run folder's `task3_blocker.json`
-and `tempo_shape_probe.json`. No MIR source was changed. A stable
-periodicity estimate is not proof of the musically intended beat level.
+Up to three candidates and corresponding periodicity peak strengths are
+retained per analysis: `[candidate x window]` for excerpts and a separate
+whole-WAV vector. No candidate is moved to a preferred octave. Whole/window
+disagreement, competing beat levels (including half/double), instability,
+search-boundary estimates, insufficient coverage, silence and short input
+remain explicit review reasons. Peak strengths are screening statistics,
+not confidence probabilities. Clips shorter than eight seconds receive
+whole-WAV candidates only. Three valid windows are required for a descriptive
+representative candidate, so clips shorter than ten seconds fail this screen.
+Even a stable, unambiguous candidate is not an accepted musical beat.
+
+Execution defaults **off**; automatic acceptance is explicitly rejected.
+All analyzed rows require manual beat-level review and retain `tempo_bpm`
+and `beat_hz` as `NaN`, with `eligible_flag=false`. A later reviewed acceptance
+step must record independent beat references before normalized core analysis.
+Source hashes, exact windows, raw candidates, review reasons and settings
+remain available in resumable caches. Estimation contract version 2 and its
+settings/source signature preserve earlier caches; the outer catalog contract
+remains version 1 for compatibility with the motion consumer.
+
+This supersedes the failed tracked path: on a known 120-BPM pulse, the pinned
+MIR implementation returned 129.737 BPM after tracking and exposed short
+onset-frame timestamps alongside a scalar estimate. The approved alternative
+avoids that framing/tracking path without modifying MIR. Six MATLAB tests
+passed on 28 November 2026, including 80/120/180-BPM pulse candidates within
+2 BPM using identical broad bounds, ambiguous/changing tempos, waveform
+window bounds, short/silent/missing audio, and cache invalidation. These are
+synthetic validations, not proof of beat-level accuracy on orchestral music.
+The real-audio pilot completed 15 WAVs across five pieces, with 522 complete
+windows. All 15 clips triggered competing-periodicity screening; 13 also
+triggered variable-estimate screening. These flags do not establish genuine
+musical tempo changes. No clip passed the scalar-candidate screen, and none
+was accepted. The ignored `_Run_2026-11-28_tempo_explicit_windows` output
+folder contains original-audio links, 15 candidate plots, a listening page
+with machine estimates initially hidden, and a blank manual-reference CSV.
+Independent beat-level references remain outstanding before any all-segment
+run or motion-frequency normalization.
+
 Only a catalog row with `status="accepted"`, `eligible_flag=true` and a
 finite positive beat frequency can enter normalized core analysis.
 
@@ -278,6 +299,55 @@ diagnostics, not a validity guarantee. All bins remain visible. Include
 these segment catalogs as additional `--visualization-path` arguments to
 enable the explorer's frequency/beat selector.
 
+## Continuous filtering with section-specific covariances: audited proposal
+
+Block 2 currently still analyzes the supplied segment CSVs. The unchanged
+toolbox can instead filter a complete recording and estimate both covariance
+matrices on one section by excluding the complement with `bad_segments`:
+
+```matlab
+% Manifest bounds: zero-based, half-open [start_row_index,end_row_index_exclusive).
+idx_section = (start_row_index+1):end_row_index_exclusive;
+idx_excluded = union(setdiff(1:npnts_full,idx_section),idx_known_bad);
+% Pass the full position array, duration=[], and bad_segments=idx_excluded.
+```
+
+`duration` is a prefix crop before filtering, so it does not implement this
+method. `bad_segments` accepts one-based sample indices, not a two-column
+interval list. Both the broadband reference and narrowband covariance use
+the retained section, with within-section centering and an N−1 denominator.
+Filtering receives the full recording; samples are neither zeroed nor chopped.
+The exclusion applies to all channels and does not implement musician-specific
+playing-status weights.
+
+The 28 November audit verified that all 351 existing segment CSVs equal
+their corresponding full-recording row slices exactly, including 41,779,254
+XY values, frame IDs and track order. These indices can therefore reproduce
+the current motion segmentation without converting audio timestamps. One
+manifest entry, Giant D2/R2 Start, lacks both supplied segment CSV and WAV;
+its full-recording rows exist but have not been reconstructed. Exact row
+correspondence does not verify alignment with musical/audio boundaries.
+The user-confirmed 25-Hz setting remains unchanged; observed audio/frame
+timing differences do not support a universal rate or offset correction.
+
+A deterministic MATLAB check confirmed full-record filtering followed by
+section-specific covariances against manual computation (maximum eigenvalue
+error 1.51e−14), and distinguished this from cropping or a full-piece
+reference covariance. Continuous context avoids introducing a filter boundary
+at each section, but neighboring music still contributes through the filter,
+whole-record endpoint effects remain, and short covariance windows contain
+limited cycles/effective information. Future outputs must distinguish filter
+context duration from covariance-window duration.
+
+This is a validated proposal, not an implemented Block 2 change. The toolbox
+returns full-record projected time series even when covariances exclude most
+samples. Retaining them separately for all 351 sections would require about
+14.69 GiB per calibration before compression, versus 1.03 GiB for the current
+cropped sections. A future implementation needs an explicit storage policy,
+separate output routing and section metadata; existing cores remain intact.
+Audit scripts and results are in the ignored
+`FREQNESS_Output/_Audit_2026-11-28_continuous_windows` folder.
+
 
 ## Validation
 
@@ -310,10 +380,11 @@ python3 Rosso_et_al_Orchestra_inPreparation/tests/test_orchestra_report.py
 ```
 
 Run `tests/testOrchestraTempo.m` separately with the pinned MIR dependency
-available, before any real-audio tempo run. Its known 120-BPM synthetic pulse
-test must pass without relaxing the tolerance. Then inspect representative
-real audio with automatic acceptance disabled before enabling screening for
-the remaining segments. New score-section mapping, verification of provisional
+available, before any real-audio tempo run. Known-tempo candidates must pass
+the unchanged 2-BPM tolerance using the same broad search bounds. Then inspect
+representative real audio against independent human beat references before
+expanding to the remaining segments. Automatic acceptance is unavailable.
+New score-section mapping, verification of provisional
 musician labels and not-playing exclusions remain deferred.
 
 ## November 2026 implementation status
@@ -322,10 +393,10 @@ musician labels and not-playing exclusions remain deferred.
 | --- | --- | --- |
 | 1 — Sampling rate | Implemented: 25 Hz, user-confirmed | Independent camera metadata and audio/frame alignment remain unresolved. |
 | 2 — Filter comparison | Complete: physical and matched legacy | Both calibrations have 27 full-piece and 351 segment cores; the new legacy spectra reproduce the archive exactly. |
-| 3 — Segment tempo | Method under discussion; production execution disabled | Direct MIR tracking reproduces the synthetic discrepancy; explicit-window untracked calls are promising in isolated diagnostics, but real-audio validation is outstanding. No beat-normalized study result has been published. |
+| 3 — Segment tempo | Implemented; six synthetic tests passed; 15-WAV/522-window pilot completed | All 15 clips triggered competing-periodicity screening. Listening packet is ready; independent beat-level references remain outstanding. No tempos are accepted and no beat-normalized study result has been published. |
 | 4 — Spatial displays | Complete: both calibrations exported | Absolute coordinates and XY norms retain signed cores and record their display denominators. |
 | 5 — Musician labels | Complete: 756 provisional labelled matrices published | Uses the named Carmen demo's numeric-ID assignments, retaining Track_ID beside each label. **Peter Keller must double-check by visual inspection**: recording-specific correspondence is unverified and historical violin assignments differ. |
-| 6 — Annotation-based weighting/masking of non-playing musicians | Not implemented; method to discuss | Design how annotations exclude or downweight covariance contributions without zeroing/chopping the motion series and introducing filtering artifacts. No weighting, masking or activity exclusion is currently applied. |
+| 6 — Annotation-based weighting/masking of non-playing musicians | Not implemented; method to discuss | Continuous full-record filtering with section-specific covariance exclusion is verified as feasible, but this common time mask does not implement musician-specific activity weights. No playing-status weighting or exclusion is applied. |
 | 3+6 — Section/tempo/weighting integration | Deferred | Map existing WAV and motion segments to Peter's score sections so tempo normalization and playing-status weights refer to the same intervals. |
 
 Before the label addition, the integrated study/calibration suite passed
