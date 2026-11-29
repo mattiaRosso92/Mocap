@@ -59,6 +59,10 @@ CFG.block1.overwrite_flag = false;
 CFG.block2.run_flag = true;
 CFG.block2.overwrite_flag = false;
 CFG.block2.segment_labels = strings(0,1); % Empty = all manifest labels.
+% Filter the complete recording, then use only this section for BOTH GED
+% covariances. The alternative preserves the previous cropped-input cores.
+CFG.block2.filter_context = validatestring( ...
+    'continuous_recording',{'continuous_recording','cropped_segment'});
 
 % Visualization runs separately from estimation and only needs saved cores.
 % Enable after inspecting the core index CSVs. Empty selections mean all.
@@ -235,8 +239,30 @@ end
 CFG.common.results_path = fullfile(CFG.common.output_path, ...
     filter_output_tag,analysis_tag);
 CFG.block1.output_path = fullfile(CFG.common.results_path,'01_Core_FullPiece');
-CFG.block2.output_path = fullfile(CFG.common.results_path,'02_Core_SegmentPiece');
 CFG.block3.output_path = fullfile(CFG.common.results_path, ...
+    '03_Visualization','leading_H2_empirical_peak_magnitude');
+% Full-piece and cropped-segment signatures remain byte-for-byte unchanged.
+% Continuous context changes the estimator's input, not the supplied section
+% boundaries; keep its cores and figures in an independent resumable route.
+continuous_context_flag = strcmp(CFG.block2.filter_context,'continuous_recording');
+segment_settings_signature = settings_signature;
+CFG.block2.results_path = CFG.common.results_path;
+if continuous_context_flag
+    validateattributes(CFG.common.minimum_cycles,{'numeric'}, ...
+        {'real','finite','scalar','positive'});
+    segment_settings = struct('contract_version',4,'core_settings',core_settings, ...
+        'filter_context',"continuous_recording", ...
+        'covariance_policy',"same_manifest_section_for_signal_and_reference", ...
+        'timeseries_policy',"complete_input_broadband_projections", ...
+        'minimum_cycles',CFG.common.minimum_cycles);
+    signature_engine.update(uint8(jsonencode(segment_settings)));
+    signature_bytes = typecast(signature_engine.digest(),'uint8');
+    segment_settings_signature = lower(reshape(dec2hex(signature_bytes,2)',1,[]));
+    CFG.block2.results_path = fullfile(CFG.common.output_path,filter_output_tag, ...
+        [analysis_tag '_continuous_recording_' segment_settings_signature(1:12)]);
+end
+CFG.block2.output_path = fullfile(CFG.block2.results_path,'02_Core_SegmentPiece');
+CFG.block3.segment_output_path = fullfile(CFG.block2.results_path, ...
     '03_Visualization','leading_H2_empirical_peak_magnitude');
 
 
@@ -439,10 +465,18 @@ if CFG.block2.run_flag
             repmat("not_selected",nsegments,1),nan(nsegments,1),nan(nsegments,1), ...
             'VariableNames',{'Piece','Recording','SegmentLabel','SourceFile', ...
             'CoreFile','Status','ntracks','npnts'});
+        full_values = []; % Read/validate each selected full recording once.
+        full_markData = []; % Reuse its XYZ adapter across section estimates.
+        if continuous_context_flag
+            SEG.FilterContext = repmat("continuous_recording",nsegments,1);
+            SEG.FilterContextSamples = nan(nsegments,1);
+        end
         if beat_reference_flag
             SEG.TempoStatus = repmat("not_selected",nsegments,1);
             SEG.TempoReviewReason = strings(nsegments,1);
             SEG.BeatHz = nan(nsegments,1);
+        end
+        if beat_reference_flag || continuous_context_flag
             % Pin the motion/audio mapping as well as the WAV bytes. A
             % stable segment label cannot authorize a revised frame interval.
             manifest_file_id = fopen(manifest_file,'rb');
@@ -548,6 +582,11 @@ if CFG.block2.run_flag
                     'Orchestra:TempoAudioMismatch', ...
                     'Tempo duration does not match the WAV sample count: %s.',audio_file);
                 SEG.BeatHz(segi) = beat_frex;
+                if continuous_context_flag && CFG.common.audio_alignment_status ~= "verified"
+                    SEG.TempoReviewReason(segi) = ...
+                        "Accepted tempo does not verify WAV-to-motion alignment; continuous beat analysis remains pending.";
+                    continue
+                end
             end
             [~,segment_name] = fileparts(source_file);
             output_file = fullfile(CFG.block2.output_path,this_piece, ...
@@ -586,17 +625,84 @@ if CFG.block2.run_flag
                 frame(1) == manifest.start_row_index(segi)+1 && ...
                 frame(end) == manifest.end_row_index_exclusive(segi), ...
                 'Segment frames disagree with the manifest: %s.',source_file);
+            segment_npnts = npnts;
+            segment_frame = frame;
+            idx_cov = 1:npnts;
+            idx_excluded = [];
+            if continuous_context_flag
+                if isempty(full_values)
+                    full_files = dir(fullfile(CFG.common.data_path, ...
+                        'full-piece-data-fixed-despiked','*',this_recording+".csv"));
+                    mask_piece = false(numel(full_files),1);
+                    for fulli = 1:numel(full_files)
+                        [~,full_piece] = fileparts(full_files(fulli).folder);
+                        mask_piece(fulli) = lower(string(full_piece)) == this_piece;
+                    end
+                    full_files = full_files(mask_piece);
+                    assert(numel(full_files) == 1,'Orchestra:MissingContinuousSource', ...
+                        'Expected one full-piece CSV for %s / %s.',this_piece,this_recording);
+                    full_source_file = fullfile(full_files(1).folder,full_files(1).name);
+                    full_data = readtable(full_source_file,'VariableNamingRule','preserve');
+                    full_names = string(full_data.Properties.VariableNames);
+                    assert(all(varfun(@isnumeric,full_data,'OutputFormat','uniform')), ...
+                        'Orchestra:InvalidMovementData','Full-recording columns must be numeric: %s.',full_source_file);
+                    full_values = full_data{:,:}; % [full recording frames x frame/XY columns].
+                    full_npnts = size(full_values,1);
+                    assert(full_npnts >= 2 && all(isfinite(full_values),'all') && ...
+                        full_names(1) == "frame" && ...
+                        isequal(full_values(:,1),(1:full_npnts)'), ...
+                        'Orchestra:InvalidMovementData', ...
+                        'Continuous input requires finite coordinates and frames 1:N; no repairs: %s.',full_source_file);
+                    full_source_info = dir(full_source_file);
+                    full_file_id = fopen(full_source_file,'rb');
+                    assert(full_file_id >= 0,'Cannot read %s.',full_source_file);
+                    full_cleanup = onCleanup(@() fclose(full_file_id));
+                    full_engine = java.security.MessageDigest.getInstance('SHA-256');
+                    while ~feof(full_file_id)
+                        full_engine.update(fread(full_file_id,2^20,'*uint8'));
+                    end
+                    clear full_cleanup full_data
+                    full_digest = typecast(full_engine.digest(),'uint8');
+                    full_sha256 = lower(reshape(dec2hex(full_digest,2)',1,[]));
+                end
+                % Manifest rows are zero-based half-open. MATLAB covariance
+                % indices are one-based inclusive, including both endpoints.
+                idx_bounds = [manifest.start_row_index(segi)+1 ...
+                    manifest.end_row_index_exclusive(segi)];
+                assert(all(isfinite(idx_bounds)) && all(idx_bounds == round(idx_bounds)) && ...
+                    idx_bounds(1) >= 1 && idx_bounds(2) <= full_npnts && ...
+                    idx_bounds(2)-idx_bounds(1)+1 == segment_npnts, ...
+                    'Orchestra:SegmentMappingMismatch','Invalid full-recording row bounds: %s.',source_file);
+                idx_cov = idx_bounds(1):idx_bounds(2);
+                assert(isequal(names,full_names) && ...
+                    isequal(this_values,full_values(idx_cov,:)), ...
+                    'Orchestra:SegmentMappingMismatch', ...
+                    'Segment must exactly match full CSV track order, frame IDs and XY values: %s.',source_file);
+                npnts = full_npnts;
+                frame = full_values(:,1);
+                idx_excluded = setdiff(1:npnts,idx_cov);
+            end
             marklabels = cellstr("Track_"+string(track_ids));
             ntracks = numel(track_ids);
             nmarks = 3*ntracks; % Coordinate channels, including zero-valued Z.
             x_idx = 1:3:nmarks;
             y_idx = 2:3:nmarks;
             z_idx = 3:3:nmarks;
-            markData = zeros(nmarks,npnts); % [XYZ coordinates x frames].
-            markData(x_idx,:) = this_values(:,2:2:end)';
-            markData(y_idx,:) = this_values(:,3:2:end)';
-            markData(z_idx,:) = 0; % Z was not recorded; preserve the original adapter.
-            marker_position = markData(:,1); % Static overhead layout; no raw-data copy.
+            if continuous_context_flag
+                if isempty(full_markData)
+                    full_markData = zeros(nmarks,npnts); % [XYZ x complete input time].
+                    full_markData(x_idx,:) = full_values(:,2:2:end)';
+                    full_markData(y_idx,:) = full_values(:,3:2:end)';
+                    % Unmeasured Z stays zero; no input coordinates are changed.
+                end
+                markData = full_markData; % MATLAB copy-on-write; estimator reads input.
+            else
+                markData = zeros(nmarks,npnts); % [XYZ coordinates x section frames].
+                markData(x_idx,:) = this_values(:,2:2:end)';
+                markData(y_idx,:) = this_values(:,3:2:end)';
+                markData(z_idx,:) = 0; % Preserve the original zero-Z adapter.
+            end
+            marker_position = markData(:,idx_cov(1)); % First SECTION frame, in either context.
             assert(CFG.common.ncomps <= nmarks, ...
                 'CFG.common.ncomps exceeds the coordinate count in %s.',source_file);
 
@@ -633,7 +739,7 @@ if CFG.block2.run_flag
                 'segment',segment_info,'core_source',core_source, ...
                 'core_provenance',core_provenance,'settings_signature',string(settings_signature));
             if beat_reference_flag
-                motion_duration_s = npnts/srate;
+                motion_duration_s = segment_npnts/srate;
                 manifest_audio_duration_s = NaN;
                 if isfield(segment_info,'audio_duration_s')
                     manifest_audio_duration_s = segment_info.audio_duration_s;
@@ -667,9 +773,42 @@ if CFG.block2.run_flag
                     'wav_minus_manifest_duration_s',wav_duration_s-manifest_audio_duration_s, ...
                     'audio_alignment_status',CFG.common.audio_alignment_status);
             end
+            if continuous_context_flag
+                analysis_info.contract_version = 4;
+                analysis_info.settings_signature = string(segment_settings_signature);
+                analysis_info.filter_context = "continuous_recording";
+                analysis_info.input_source_file = string(full_source_file);
+                analysis_info.input_source_bytes = full_source_info.bytes;
+                analysis_info.input_source_modified = full_source_info.datenum;
+                analysis_info.input_source_sha256 = string(full_sha256);
+                analysis_info.manifest_sha256 = string(manifest_sha256);
+                analysis_info.segment_n_samples = segment_npnts;
+                analysis_info.segment_frame_first = segment_frame(1);
+                analysis_info.segment_frame_last = segment_frame(end);
+                analysis_info.covariance_indices = idx_cov;
+                analysis_info.covariance_n_samples = numel(idx_cov);
+                analysis_info.covariance_duration_s = numel(idx_cov)/srate;
+                analysis_info.filter_context_n_samples = npnts;
+                analysis_info.filter_context_duration_s = npnts/srate;
+                analysis_info.covariance_policy = "same_manifest_section_for_signal_and_reference";
+                analysis_info.timeseries_policy = "complete_input_broadband_projections";
+                % Full-record filtering resolves a finer FFT grid. It does NOT
+                % increase the cycles or independent information in a section.
+                analysis_info.frequency_support = struct( ...
+                    'minimum_cycles',CFG.common.minimum_cycles, ...
+                    'motion_duration_s',numel(idx_cov)/srate, ...
+                    'cycles_observed',frex*(numel(idx_cov)/srate), ...
+                    'insufficient_cycles_flag',frex*(numel(idx_cov)/srate) < CFG.common.minimum_cycles, ...
+                    'fft_resolution_hz',srate/npnts, ...
+                    'fwhm_hz',expected_filter_width, ...
+                    'bins_per_fwhm',expected_filter_width/(srate/npnts), ...
+                    'bandwidth_below_resolution_flag',expected_filter_width/(srate/npnts) < 1, ...
+                    'rule',"section_cycles_and_full_record_filter_resolution_are_distinct");
+            end
 
             SEG.ntracks(segi) = ntracks;
-            SEG.npnts(segi) = npnts;
+            SEG.npnts(segi) = segment_npnts;
+            if continuous_context_flag; SEG.FilterContextSamples(segi) = npnts; end
             if isfile(output_file) && ~CFG.block2.overwrite_flag
                 saved_core = load(output_file,'analysis_info');
                 assert(isfield(saved_core,'analysis_info') && ...
@@ -684,18 +823,30 @@ if CFG.block2.run_flag
 
             fprintf('\nsegment_piece: %s | %d tracks, %d frames; time series %.1f MiB\n', ...
                 source_file,ntracks,npnts,8*CFG.common.ncomps*npnts*numel(frex)/2^20);
-            GED = FREQNESS_NetworkEstimation_Mocap(markData,frex,srate, ...
-                'method',CFG.common.method,'kinematics',CFG.common.kinematics, ...
-                'fwidth',filter_width,'filter',filter_type, ...
-                'ncomps',CFG.common.ncomps,'regularisation',CFG.common.regularisation, ...
-                'interpolate_gaps',false);
+            if continuous_context_flag
+                % No cropping, zeroing or interpolation: both covariances use
+                % idx_cov after full-record filtering. GED.ts keeps full time.
+                GED = FREQNESS_NetworkEstimation_Mocap(markData,frex,srate, ...
+                    'method',CFG.common.method,'kinematics',CFG.common.kinematics, ...
+                    'duration',[],'bad_segments',idx_excluded, ...
+                    'fwidth',filter_width,'filter',filter_type, ...
+                    'ncomps',CFG.common.ncomps,'regularisation',CFG.common.regularisation, ...
+                    'interpolate_gaps',false);
+            else
+                GED = FREQNESS_NetworkEstimation_Mocap(markData,frex,srate, ...
+                    'method',CFG.common.method,'kinematics',CFG.common.kinematics, ...
+                    'fwidth',filter_width,'filter',filter_type, ...
+                    'ncomps',CFG.common.ncomps,'regularisation',CFG.common.regularisation, ...
+                    'interpolate_gaps',false);
+            end
             assert(isequal(GED.fwhm,expected_filter_width), ...
                 'Core output did not use the requested filter-width calibration.');
             assert(strcmp(GED.method,CFG.common.method) && ...
                 strcmp(GED.kinematics,CFG.common.kinematics) && ...
                 GED.input_n_samples == npnts && size(GED.ts,2) == npnts && ...
-                GED.sample_offset == 0 && isempty(GED.bad_segments), ...
-                'Core output must preserve every supplied position sample: %s.',source_file);
+                GED.sample_offset == 0 && isequal(GED.bad_segments(:),idx_excluded(:)) && ...
+                GED.duration == npnts/srate, ...
+                'Core output must preserve input time and the covariance exclusion indices: %s.',source_file);
             assert(isequal(size(GED.evals),[nmarks numel(frex)]) && ...
                 all(isfinite(GED.evals),'all') && ...
                 max(abs(sum(GED.evals,1)-100)) < 1e-8, ...
@@ -721,6 +872,7 @@ if CFG.block2.run_flag
 
         end
         segment_tables{filei} = SEG;
+        clear full_values full_markData
     end
     SEG = vertcat(segment_tables{:});
     if ~isfolder(CFG.block2.output_path); mkdir(CFG.block2.output_path); end
@@ -825,13 +977,31 @@ if CFG.block3.run_flag
     end
     original_visibility = get(groot,'DefaultFigureVisible');
     set(groot,'DefaultFigureVisible',CFG.block3.figure_visibility)
+    base_visual_settings = visual_settings;
     try
         for stagei = 1:numel(CFG.block3.stages)
             this_stage = string(CFG.block3.stages(stagei));
+            visual_settings = base_visual_settings;
+            path_visual = CFG.block3.output_path;
+            stage_filter_context = "full_recording";
             if this_stage == "full_piece"
                 path_core = CFG.block1.output_path;
             else
                 path_core = CFG.block2.output_path;
+                stage_filter_context = "cropped_segment"; % Historical Block-3-only settings.
+                if isfield(CFG.block2,'filter_context')
+                    stage_filter_context = string(CFG.block2.filter_context);
+                end
+                if isfield(CFG.block3,'segment_output_path')
+                    path_visual = CFG.block3.segment_output_path;
+                end
+            end
+            continuous_display_flag = stage_filter_context == "continuous_recording";
+            support_display_flag = display_frequency_reference == "beat" || continuous_display_flag;
+            if continuous_display_flag
+                visual_settings.filter_context = stage_filter_context;
+                visual_settings.cycle_count_warning = "bins_below_saved_minimum_section_cycles";
+                visual_settings.bandwidth_warning = "filter_FWHM_below_full_recording_Fourier_spacing";
             end
             files = dir(fullfile(path_core,'**','GED_*.mat'));
             core_files = sort(string(fullfile({files.folder},{files.name})))';
@@ -862,6 +1032,28 @@ if CFG.block3.run_flag
                 assert(isequal(this_frequency_reference,display_frequency_reference), ...
                     'Orchestra:FrequencyReferenceMismatch', ...
                     'Core frequency reference differs from the selected display: %s.',core_files(filei));
+                covariance_npnts = info.npnts;
+                if continuous_display_flag
+                    required_context_fields = {'filter_context','segment_n_samples', ...
+                        'covariance_n_samples','covariance_duration_s','covariance_indices', ...
+                        'filter_context_n_samples','filter_context_duration_s','frequency_support'};
+                    assert(all(isfield(info,required_context_fields)) && ...
+                        string(info.filter_context) == stage_filter_context, ...
+                        'Orchestra:FilterContextMismatch','Continuous context provenance is missing: %s.',core_files(filei));
+                    covariance_npnts = info.covariance_n_samples;
+                    validateattributes([covariance_npnts info.segment_n_samples info.npnts], ...
+                        {'numeric'},{'real','finite','integer','>=',2});
+                    assert(covariance_npnts <= info.segment_n_samples && ...
+                        info.segment_n_samples <= info.npnts && ...
+                        numel(info.covariance_indices) == covariance_npnts && ...
+                        info.filter_context_n_samples == info.npnts && ...
+                        abs(info.covariance_duration_s-covariance_npnts/info.srate) < 1e-12 && ...
+                        abs(info.filter_context_duration_s-info.npnts/info.srate) < 1e-12, ...
+                        'Orchestra:FilterContextMismatch','Continuous input and covariance durations disagree: %s.',core_files(filei));
+                elseif isfield(info,'filter_context')
+                    assert(string(info.filter_context) == stage_filter_context, ...
+                        'Orchestra:FilterContextMismatch','Core filtering context differs from display route: %s.',core_files(filei));
+                end
                 if this_frequency_reference == "beat"
                     required_beat_fields = {'beat_frex','beat_ratios','frex_norm', ...
                         'frequency_support','tempo_provenance'};
@@ -884,19 +1076,21 @@ if CFG.block3.run_flag
                         max(abs(this_plot_frex-this_frex_norm)) < 1e-12, ...
                         'Orchestra:InvalidBeatNormalization', ...
                         'Saved physical frequencies and beat ratios disagree: %s.',core_files(filei));
+                end
+                if support_display_flag
                     required_support_fields = {'minimum_cycles','motion_duration_s', ...
                         'cycles_observed','insufficient_cycles_flag','fft_resolution_hz', ...
                         'fwhm_hz','bins_per_fwhm','bandwidth_below_resolution_flag'};
                     assert(isstruct(info.frequency_support) && isscalar(info.frequency_support) && ...
                         all(isfield(info.frequency_support,required_support_fields)), ...
                         'Orchestra:InvalidFrequencySupport', ...
-                        'Beat core lacks cycle-count or filter-resolution metadata: %s.',core_files(filei));
-                    this_support_cycles = FREQ.frex*(info.npnts/info.srate);
+                        'Core lacks cycle-count or filter-resolution metadata: %s.',core_files(filei));
+                    this_support_cycles = FREQ.frex*(covariance_npnts/info.srate);
                     this_minimum_cycles = info.frequency_support.minimum_cycles;
                     validateattributes(this_minimum_cycles,{'numeric'}, ...
                         {'real','finite','scalar','positive'});
                     this_insufficient_cycles = this_support_cycles < this_minimum_cycles;
-                    assert(abs(info.frequency_support.motion_duration_s-info.npnts/info.srate) < 1e-12 && ...
+                    assert(abs(info.frequency_support.motion_duration_s-covariance_npnts/info.srate) < 1e-12 && ...
                         isequal(size(info.frequency_support.cycles_observed(:)'),size(FREQ.frex)) && ...
                         max(abs(info.frequency_support.cycles_observed(:)'-this_support_cycles)) < 1e-10 && ...
                         isequal(logical(info.frequency_support.insufficient_cycles_flag(:)'),this_insufficient_cycles), ...
@@ -908,7 +1102,7 @@ if CFG.block3.run_flag
                             core_files(filei),nnz(this_insufficient_cycles),numel(FREQ.frex),this_minimum_cycles);
                     end
                     % A carrier-cycle count does not establish filter resolution.
-                    % Compare saved bandwidths to the segment's Fourier spacing;
+                    % Compare bandwidths to the FILTER INPUT's Fourier spacing;
                     % this is a separate descriptive warning, never a bin mask.
                     this_fwhm_hz = reshape(h5read(core_files(filei),'/GED/fwhm'),1,[]);
                     validateattributes(this_fwhm_hz,{'numeric'}, ...
@@ -928,7 +1122,7 @@ if CFG.block3.run_flag
                         'Saved filter-resolution flags disagree with the bandwidth or duration: %s.',core_files(filei));
                     if any(this_bandwidth_below_resolution)
                         warning('Orchestra:UnresolvedFilterBandwidth', ...
-                            '%s: %d/%d filter FWHMs are below the segment Fourier spacing; marked, not omitted.', ...
+                            '%s: %d/%d filter FWHMs are below the filter-input Fourier spacing; marked, not omitted.', ...
                             core_files(filei),nnz(this_bandwidth_below_resolution),numel(FREQ.frex));
                     end
                 end
@@ -954,6 +1148,8 @@ if CFG.block3.run_flag
                     peak_frequency_normalized = this_frex_norm(idx_peak);
                     pattern_frequency_label = sprintf('%.3g Hz | %.3g x beat', ...
                         peak_frequency,peak_frequency_normalized);
+                end
+                if support_display_flag
                     if this_insufficient_cycles(idx_peak)
                         peak_note = peak_note+sprintf('; fewer than %g motion cycles at peak',this_minimum_cycles);
                     end
@@ -1032,9 +1228,13 @@ if CFG.block3.run_flag
                     visual_info.frequency_support = info.frequency_support;
                     visual_info.tempo_provenance = info.tempo_provenance;
                 end
+                if continuous_display_flag
+                    visual_info.filter_context = stage_filter_context;
+                    visual_info.frequency_support = info.frequency_support;
+                end
                 relative_core = erase(core_files(filei),string(path_core)+filesep);
                 [relative_folder,core_name] = fileparts(relative_core);
-                path_figure = fullfile(CFG.block3.output_path,this_stage,relative_folder,core_name);
+                path_figure = fullfile(path_visual,this_stage,relative_folder,core_name);
                 visual_file = fullfile(path_figure,'visualization_info.mat');
                 figure_files = strings(2+CFG.block3.plot_matrix_flag,1);
                 figure_roles = ["activation"; "xy_norm"];
@@ -1253,6 +1453,18 @@ if CFG.block3.run_flag
                     observations{selected_count}.bandwidth_below_resolution = this_bandwidth_below_resolution;
                     observations{selected_count}.tempo_provenance = info.tempo_provenance;
                 end
+                if continuous_display_flag
+                    observations{selected_count}.filter_context = stage_filter_context;
+                    observations{selected_count}.npnts = info.segment_n_samples;
+                    observations{selected_count}.covariance_n_samples = info.covariance_n_samples;
+                    observations{selected_count}.covariance_duration_s = info.covariance_duration_s;
+                    observations{selected_count}.filter_context_n_samples = info.filter_context_n_samples;
+                    observations{selected_count}.filter_context_duration_s = info.filter_context_duration_s;
+                    observations{selected_count}.frequency_support = info.frequency_support;
+                    observations{selected_count}.support_cycles = this_support_cycles;
+                    observations{selected_count}.insufficient_cycles = this_insufficient_cycles;
+                    observations{selected_count}.bandwidth_below_resolution = this_bandwidth_below_resolution;
+                end
                 fprintf('%s: %s | peak %.3g Hz%s\n',this_stage,observation_label, ...
                     peak_frequency,repmat(' [boundary]',1,boundary_peak));
                 clear FREQ FREQvis raw_patterns saved_core
@@ -1316,22 +1528,24 @@ if CFG.block3.run_flag
                         x.frequency_reference == "beat" && x.srate == this_observations(1).srate && ...
                         x.srate_confirmed == this_observations(1).srate_confirmed,this_observations)), ...
                         'Beat overlays must share the beat-ratio grid and sampling assumptions.');
-                    support_thresholds = arrayfun(@(x) x.frequency_support.minimum_cycles,this_observations);
-                    if numel(unique(support_thresholds)) > 1
-                        labels = labels+compose(' [minimum %g cycles]',support_thresholds(:));
-                    end
                 else
                     assert(all(arrayfun(@(x) isequal(x.frex,this_observations(1).frex) && ...
                         x.srate == this_observations(1).srate && ...
                         x.srate_confirmed == this_observations(1).srate_confirmed,this_observations)), ...
                         'Overlaid observations must share frequency grid and sampling assumptions.');
                 end
-                path_overlay = fullfile(CFG.block3.output_path,this_stage,relative_folder,'overlays');
+                if support_display_flag
+                    support_thresholds = arrayfun(@(x) x.frequency_support.minimum_cycles,this_observations);
+                    if numel(unique(support_thresholds)) > 1
+                        labels = labels+compose(' [minimum %g cycles]',support_thresholds(:));
+                    end
+                end
+                path_overlay = fullfile(path_visual,this_stage,relative_folder,'overlays');
                 overlay_files = fullfile(path_overlay,["landscape_component1.png";"landscape_H2.png"]);
                 overlay_file = fullfile(path_overlay,'landscape_data.mat');
                 overlay_info = struct('settings',visual_settings,'observations',this_observations, ...
                     'colors',colors,'labels',labels,'styles',styles,'font_sizes',[24 24 28]);
-                if display_frequency_reference == "beat"; overlay_info.font_sizes(3) = 18; end
+                if support_display_flag; overlay_info.font_sizes(3) = 18; end
                 reuse_overlay = false;
                 if CFG.block3.save_flag && isfile(overlay_file) && ~CFG.block3.overwrite_flag
                     saved_overlay = load(overlay_file,'overlay_info');
@@ -1359,7 +1573,7 @@ if CFG.block3.run_flag
                             end
                             plot(ax,curve_frex,this_values,'Color',colors(curvei,:), ...
                                 'LineStyle',styles(curvei),'LineWidth',1.8,'DisplayName',labels(curvei));
-                            if display_frequency_reference == "beat"
+                            if support_display_flag
                                 mask_short = this_observations(curvei).insufficient_cycles;
                                 plot(ax,curve_frex(mask_short),this_values(mask_short), ...
                                     'LineStyle','none','Marker','x','MarkerSize',7, ...
@@ -1387,7 +1601,7 @@ if CFG.block3.run_flag
                             xlabel(ax,sprintf('Nominal frequency (Hz; assumed sampling rate %g Hz)',this_observations(1).srate))
                         end
                         title_lines = {char(group_title);char(measure_title)};
-                        if display_frequency_reference == "beat" && ...
+                        if support_display_flag && ...
                                 any(arrayfun(@(x) any(x.insufficient_cycles),this_observations))
                             if numel(unique(support_thresholds)) == 1
                                 title_lines{end+1} = sprintf( ...
@@ -1398,11 +1612,11 @@ if CFG.block3.run_flag
                             end
                         end
                         title_font_size = 28;
-                        if display_frequency_reference == "beat"
+                        if support_display_flag
                             title_font_size = 18; % Make both support warnings readable.
                             if any(arrayfun(@(x) any(x.bandwidth_below_resolution),this_observations))
                                 title_lines{end+1} = ...
-                                    'Triangles: filter FWHM < 1/duration; limited frequency resolution';
+                                    'Triangles: filter FWHM < 1/filter-input duration';
                             end
                         end
                         title(ax,title_lines,'Interpreter','none','FontSize',title_font_size)
@@ -1421,15 +1635,19 @@ if CFG.block3.run_flag
                 if this_stage == "segment_piece"; overlays{groupi}.recording = this_observations(1).recording; end
                 if display_frequency_reference == "beat"
                     overlays{groupi}.frequency_reference = "beat";
+                end
+                if support_display_flag
                     overlays{groupi}.insufficient_cycles_flag = ...
                         any(arrayfun(@(x) any(x.insufficient_cycles),this_observations));
                     overlays{groupi}.bandwidth_below_resolution_flag = ...
                         any(arrayfun(@(x) any(x.bandwidth_below_resolution),this_observations));
                 end
+                if continuous_display_flag; overlays{groupi}.filter_context = stage_filter_context; end
             end
             if CFG.block3.save_flag
                 catalog = struct('stage',this_stage,'settings',visual_settings, ...
                     'observations',observations,'overlays',vertcat(overlays{:}));
+                catalog.filter_context = stage_filter_context;
                 if matrix_labels_flag
                     catalog.matrix_label_settings = matrix_label_settings;
                     for obsi = 1:numel(catalog.observations)
@@ -1439,7 +1657,7 @@ if CFG.block3.run_flag
                         catalog.observations(obsi).matrix_labels = label_record;
                     end
                 end
-                catalog_file = fullfile(CFG.block3.output_path,this_stage,'figure_catalog.json');
+                catalog_file = fullfile(path_visual,this_stage,'figure_catalog.json');
                 file_id = fopen(catalog_file,'w');
                 assert(file_id >= 0,'Cannot write %s.',catalog_file);
                 fprintf(file_id,'%s',jsonencode(catalog));

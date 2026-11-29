@@ -12,7 +12,7 @@ spec.loader.exec_module(report)
 
 
 class ReportTest(unittest.TestCase):
-    def make_catalog(self, root, calibration):
+    def make_catalog(self, root, calibration, context='cropped_segment'):
         path = root / calibration / '03_Visualization' / 'magnitude'
         stage = path / 'segment_piece'
         stage.mkdir(parents=True)
@@ -32,9 +32,83 @@ class ReportTest(unittest.TestCase):
             'figure_files': files[:3], 'figure_roles': ['matrix', 'activation', 'xy_norm']}
         overlay = {'piece': 'carmen', 'recording': observation['recording'],
             'title': 'Carmen', 'labels': 'Start', 'ncurves': 1, 'figure_files': files[3:]}
-        (stage / 'figure_catalog.json').write_text(json.dumps({'settings': settings,
-            'observations': observation, 'overlays': overlay}))
+        catalog = {'settings': settings, 'observations': observation, 'overlays': overlay}
+        if context == 'continuous_recording':
+            catalog['filter_context'] = context
+            observation.update(filter_context=context, covariance_n_samples=500,
+                covariance_duration_s=20, filter_context_n_samples=5000, filter_context_duration_s=200)
+        (stage / 'figure_catalog.json').write_text(json.dumps(catalog))
         return path
+
+    def test_continuous_defaults_and_retains_distinct_crop_and_full_results(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            paths = []
+            for calibration in ['physical', 'legacy']:
+                cropped = self.make_catalog(root / 'cropped', calibration)
+                continuous = self.make_catalog(root / 'continuous', calibration, 'continuous_recording')
+                paths.extend([cropped, continuous])
+                full = cropped / 'full_piece'
+                full.mkdir()
+                catalog = json.loads((cropped / 'segment_piece' / 'figure_catalog.json').read_text())
+                catalog['filter_context'] = 'full_recording'
+                catalog['observations'].update(segment_label='', segment_index=0, npnts=5000)
+                (full / 'figure_catalog.json').write_text(json.dumps(catalog))
+            result = report.build_report(paths, root / 'report')
+            self.assertEqual(result['default_filter_context'], 'continuous_recording')
+            self.assertEqual(result['filter_contexts'], ['continuous_recording', 'cropped_segment'])
+            payload = json.loads((root / 'report' / 'figure_catalog.json').read_text())
+            for calibration in ['physical', 'legacy']:
+                base = payload['datasets'][calibration+':hz']
+                continuous = payload['datasets'][calibration+':hz:continuous_recording']
+                self.assertEqual(set(base), {'full_piece', 'segment_piece'})
+                self.assertEqual(set(continuous), {'segment_piece'})
+                old = base['segment_piece']['observations'][0]
+                new = continuous['segment_piece']['observations'][0]
+                self.assertNotEqual(old['figures']['matrix'], new['figures']['matrix'])
+                self.assertEqual(new['npnts'], 500)
+                self.assertEqual(new['covariance_n_samples'], 500)
+                self.assertEqual(new['filter_context_n_samples'], 5000)
+                self.assertEqual(base['full_piece']['observations'][0]['npnts'], 5000)
+            page = (root / 'report' / 'segments.html').read_text()
+            self.assertLess(page.index('id="filter-context"'), page.index('<nav>'))
+            self.assertIn('context:context.value', page)
+            self.assertIn("context.disabled=stage==='full_piece'", page)
+
+    def test_context_and_duration_mismatch_cannot_be_published(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = self.make_catalog(root, 'physical', 'continuous_recording')
+            file = path / 'segment_piece' / 'figure_catalog.json'
+            original = file.read_text()
+            for field, value in [('filter_context', 'cropped_segment'),
+                                 ('covariance_n_samples', 6000),
+                                 ('filter_context_duration_s', 20),
+                                 ('covariance_duration_s', float('nan'))]:
+                catalog = json.loads(original)
+                catalog['observations'][field] = value
+                file.write_text(json.dumps(catalog))
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    report.build_report(path, root / 'report')
+            catalog = json.loads(original)
+            del catalog['observations']['filter_context']
+            file.write_text(json.dumps(catalog))
+            with self.assertRaisesRegex(ValueError, 'filter context disagrees'):
+                report.build_report(path, root / 'report')
+            catalog['filter_context'] = 'unknown'
+            file.write_text(json.dumps(catalog))
+            with self.assertRaisesRegex(ValueError, 'Invalid filter context'):
+                report.build_report(path, root / 'report')
+
+    def test_continuous_only_catalog_retains_frequency_reference(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = self.make_catalog(root, 'physical', 'continuous_recording')
+            result = report.build_report(path, root / 'report')
+            self.assertEqual(result['frequency_references'], ['hz'])
+            self.assertEqual(result['default_filter_context'], 'continuous_recording')
+            payload = json.loads((root / 'report' / 'figure_catalog.json').read_text())
+            self.assertNotIn('physical:hz', payload['datasets'])
 
     def test_independent_calibrations_and_magnitude_roles(self):
         with tempfile.TemporaryDirectory() as folder:

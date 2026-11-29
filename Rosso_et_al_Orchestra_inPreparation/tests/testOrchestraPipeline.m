@@ -250,6 +250,9 @@ code = strrep(code,'CFG.common.output_path = fullfile(path_study,''FREQNESS_Outp
     sprintf('CFG.common.output_path = ''%s'';',fixture.output_path));
 code = strrep(code,'CFG.common.frex = .5:.1:10;','CFG.common.frex = [.5 1 2];');
 code = strrep(code,'CFG.common.ncomps = 4;','CFG.common.ncomps = 2;');
+% These regression fixtures exercise the original cropped-input contract.
+code = strrep(code,'''continuous_recording'',{''continuous_recording'',''cropped_segment''}', ...
+    '''cropped_segment'',{''continuous_recording'',''cropped_segment''}');
 % Synthetic tracks have no instrument identities. Keep the numeric-ID cache
 % contract here; testOrchestraLabels exercises the optional labelled display.
 code = strrep(code,'CFG.block3.matrix_labels_flag = true;', ...

@@ -8,6 +8,7 @@ from collections import Counter
 import csv
 import html
 import json
+import math
 import os
 from pathlib import Path
 from urllib.parse import quote
@@ -18,33 +19,43 @@ CSS = """
 """
 JS = r"""
 const stage=document.body.dataset.stage, initialPiece=document.body.dataset.piece;
-const calibration=document.querySelector('#calibration'),reference=document.querySelector('#reference');
+const calibration=document.querySelector('#calibration'),reference=document.querySelector('#reference'),context=document.querySelector('#filter-context');
 const piece=document.querySelector('#piece'),recording=document.querySelector('#recording'),search=document.querySelector('#search'),grid=document.querySelector('#cards'),more=document.querySelector('#more');
 const params=new URLSearchParams(location.search);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let kind='leading',limit=12;
 calibration.value=DATA.calibrations.includes(params.get('calibration'))?params.get('calibration'):DATA.default_calibration;
 reference.value=DATA.references.includes(params.get('reference'))?params.get('reference'):DATA.references[0];
-function selectedData(){return DATA.datasets[calibration.value+':'+reference.value]||{}}
+context.value=DATA.filter_contexts.includes(params.get('context'))?params.get('context'):DATA.default_filter_context;
+context.disabled=stage==='full_piece';
+function selectedData(){
+ const key=calibration.value+':'+reference.value,base=DATA.datasets[key]||{},selected={};
+ if(base.full_piece)selected.full_piece=base.full_piece;
+ const segments=context.value==='continuous_recording'?DATA.datasets[key+':continuous_recording']?.segment_piece:base.segment_piece;
+ if(segments)selected.segment_piece=segments;
+ return selected;
+}
 function current(){return selectedData()[stage]||{observations:[],overlays:[]}}
 function labelCaption(o){return kind==='matrix'&&o.matrix_label_status==='provisional'?' · Provisional musician labels; '+o.matrix_label_review+' pending':''}
-function updateLinks(){const query=new URLSearchParams({calibration:calibration.value,reference:reference.value});document.querySelectorAll('a[data-navigation]').forEach(a=>a.search=query.toString());history.replaceState(null,'','?'+query.toString())}
+function sampleCaption(o){return o.ntracks+' tracks · '+(o.filter_context==='continuous_recording'?o.covariance_n_samples.toLocaleString()+' covariance samples / '+o.filter_context_n_samples.toLocaleString()+' filtered samples':o.npnts.toLocaleString()+' frames')}
+function updateLinks(){const query=new URLSearchParams({calibration:calibration.value,reference:reference.value,context:context.value});document.querySelectorAll('a[data-navigation]').forEach(a=>a.search=query.toString());history.replaceState(null,'','?'+query.toString())}
 function setRecordings(){const previous=recording.value;recording.replaceChildren(new Option('All recordings',''));for(const o of current().observations.filter(o=>!piece.value||o.piece===piece.value)){if(![...recording.options].some(x=>x.value===o.recording))recording.add(new Option(o.piece+' · '+o.recording_label,o.recording))}recording.value=[...recording.options].some(o=>o.value===previous)?previous:''}
 function render(){
  const data=current(),q=search.value.trim().toLowerCase(),overlay=kind==='leading'||kind==='h2';grid.classList.toggle('landscapes',overlay||kind==='matrix');let selected;
  const recordingPiece=data.observations.find(o=>o.recording===recording.value)?.piece;
  const matchesRecording=o=>!recording.value||(o.recording?o.recording===recording.value:o.piece===recordingPiece);
  if(overlay){selected=data.overlays.filter(o=>(!piece.value||o.piece===piece.value)&&matchesRecording(o)&&(!q||[o.title,...o.labels].join(' ').toLowerCase().includes(q))).map(o=>({title:o.title,src:o.figures[kind],meta:o.ncurves+' individual curves · '+(stage==='full_piece'?'all sessions for this piece':'musical segments in score order'),caption:(kind==='leading'?'Component 1 · percent of complete eigenvalue sum':'H2 entropy · nats · complete eigenspectrum')+(o.insufficient_cycles_flag?' · Crosses: limited cycle support':'')+(o.bandwidth_below_resolution_flag?' · Triangles: filter bandwidth below Fourier spacing':''),flag:!!o.insufficient_cycles_flag||!!o.bandwidth_below_resolution_flag}))}
- else{selected=data.observations.filter(o=>(!piece.value||o.piece===piece.value)&&(!recording.value||o.recording===recording.value)&&(!q||[o.piece,o.recording,o.recording_label,o.segment_label].join(' ').toLowerCase().includes(q))&&o.figures[kind]).map(o=>({title:o.piece+' · '+o.recording_label+(o.segment_label?' · '+o.segment_index+' | '+o.segment_label:''),src:o.figures[kind],meta:o.ntracks+' tracks · '+o.npnts.toLocaleString()+' frames',caption:'Component 1 at '+o.peak_frequency.toFixed(3)+' Hz'+(o.peak_frequency_normalized!=null?' / '+o.peak_frequency_normalized.toFixed(3)+' × beat':'')+' · '+({matrix:'Absolute weights; raw pattern units',activation:'Absolute coordinate weights / observation maximum',xy_norm:'XY vector magnitude / observation maximum'}[kind])+labelCaption(o)+(o.boundary_peak?' · FREQUENCY BOUNDARY':'')+(o.peak_tie_count>1?' · FIRST TIED BIN':'')+(o.insufficient_cycles?.some(Boolean)?' · Limited cycle support; see landscape markers':'')+(o.bandwidth_below_resolution?.some(Boolean)?' · Some filter bandwidths are below Fourier spacing':''),flag:o.boundary_peak||o.peak_tie_count>1||o.insufficient_cycles?.some(Boolean)||o.bandwidth_below_resolution?.some(Boolean)}))}
+ else{selected=data.observations.filter(o=>(!piece.value||o.piece===piece.value)&&(!recording.value||o.recording===recording.value)&&(!q||[o.piece,o.recording,o.recording_label,o.segment_label].join(' ').toLowerCase().includes(q))&&o.figures[kind]).map(o=>({title:o.piece+' · '+o.recording_label+(o.segment_label?' · '+o.segment_index+' | '+o.segment_label:''),src:o.figures[kind],meta:sampleCaption(o),caption:'Component 1 at '+o.peak_frequency.toFixed(3)+' Hz'+(o.peak_frequency_normalized!=null?' / '+o.peak_frequency_normalized.toFixed(3)+' × beat':'')+' · '+({matrix:'Absolute weights; raw pattern units',activation:'Absolute coordinate weights / observation maximum',xy_norm:'XY vector magnitude / observation maximum'}[kind])+labelCaption(o)+(o.boundary_peak?' · FREQUENCY BOUNDARY':'')+(o.peak_tie_count>1?' · FIRST TIED BIN':'')+(o.insufficient_cycles?.some(Boolean)?' · Limited cycle support; see landscape markers':'')+(o.bandwidth_below_resolution?.some(Boolean)?' · Some filter bandwidths are below Fourier spacing':''),flag:o.boundary_peak||o.peak_tie_count>1||o.insufficient_cycles?.some(Boolean)||o.bandwidth_below_resolution?.some(Boolean)}))}
  document.querySelector('#count').textContent=selected.length+' figures match · showing '+Math.min(limit,selected.length)+(overlay&&stage==='full_piece'?' · each overlay retains all sessions for its piece':'');
  grid.innerHTML=selected.slice(0,limit).map(o=>`<article class="card"><header><h3>${esc(o.title)}</h3><p class="meta">${esc(o.meta)}</p></header><a class="image-link" href="${esc(o.src)}" data-title="${esc(o.title)}"><img loading="lazy" src="${esc(o.src)}" alt="${esc(o.title+' — '+o.caption)}"></a><div class="caption ${o.flag?'flag':''}">${esc(o.caption)} · <a href="${esc(o.src)}" target="_blank">Full size ↗</a></div></article>`).join('')||'<p>No figures available for this selection. Beat normalization applies to segments with accepted tempo estimates.</p>';more.hidden=selected.length<=limit;
 }
 function changeMode(){
- const datasets=selectedData(),all=Object.values(datasets).flatMap(d=>d.observations);
+ const datasets=selectedData(),all=(stage?[datasets[stage]].filter(Boolean):Object.values(datasets)).flatMap(d=>d.observations);
  const rates=[...new Set(all.map(o=>o.srate))].join(', ');
  const confirmed=all.length&&all.every(o=>o.srate_confirmed&&o.timing_provenance?.srate_confirmation_source==='user');
  document.querySelector('#provenance').textContent=(calibration.value==='physical'?'Physical':'Legacy')+' filters · '+(reference.value==='beat'?'Beat-relative segment analysis':'Physical-frequency analysis')+' · '+(all.length?rates+' Hz sampling rate'+(confirmed?' (user-confirmed 28 November 2026)':' (see catalog provenance)'):'results not available');
- document.querySelector('#tempo-context').textContent=reference.value==='beat'?'Tempo is estimated independently for each existing WAV segment. Only estimates passing the recorded screening rules are included; metrical-level interpretation and audio/frame alignment remain limitations. Crosses flag limited cycle support; triangles flag filter bandwidths below the segment’s Fourier spacing. These diagnostics do not certify narrowband validity.':(DATA.references.includes('beat')?'':'Beat-normalized results are not available in this report.');
+ document.querySelector('#filter-context-note').textContent=stage==='full_piece'?'Full-piece results use complete recordings and are independent of the segment-filtering selector.':context.value==='continuous_recording'?'Continuous filtering: the complete movement recording supplies filter context; both covariance matrices use the selected musical segment. Neighboring movement can contribute through the filter.':'Cropped filtering: each supplied movement segment is filtered and analyzed separately.';
+ document.querySelector('#tempo-context').textContent=reference.value==='beat'?'Only explicitly reviewed, accepted beat frequencies are included. Audio/frame alignment remains a separate limitation. Crosses flag limited cycles within the covariance window; triangles flag filter bandwidths below the filtering input’s Fourier spacing. These diagnostics do not certify narrowband validity.':(DATA.references.includes('beat')?'':'Beat-normalized results are not available in this report.');
  const provisional=all.filter(o=>o.matrix_label_status==='provisional').length;
  document.querySelector('#label-context').textContent=provisional?provisional+' activation matrices use provisional musician/instrument labels from the Carmen demo. Numeric track IDs are retained. Peter Keller must double-check the assignments by visual inspection.':'Activation matrices retain numeric track IDs; musician labels are not supplied for this selection.';
  document.querySelector('#coverage').textContent=all.length+' observations in this selection. '+Object.values(datasets).map(d=>d.missing_text||'').filter(Boolean).filter((v,i,a)=>a.indexOf(v)===i).join(' ');
@@ -52,7 +63,7 @@ function changeMode(){
  document.querySelector('#overview-rows').innerHTML=DATA.pieces.map(p=>'<tr><td>'+esc(p[0].toUpperCase()+p.slice(1))+'</td>'+[['full_piece','full','recordings'],['segment_piece','segments','segments']].map(([s,prefix,label])=>'<td><a data-navigation href="'+prefix+'-'+p+'.html">'+(datasets[s]?.observations||[]).filter(o=>o.piece===p).length+' '+label+'</a></td>').join('')+'</tr>').join('');}
  updateLinks();
 }
-calibration.onchange=reference.onchange=changeMode;
+calibration.onchange=reference.onchange=context.onchange=changeMode;
 if(stage){for(const p of DATA.pieces)piece.add(new Option(p[0].toUpperCase()+p.slice(1),p));piece.value=initialPiece;
 piece.onchange=()=>{setRecordings();limit=12;render()};recording.onchange=search.oninput=()=>{limit=12;render()};document.querySelectorAll('[data-kind]').forEach(b=>b.onclick=()=>{kind=b.dataset.kind;document.querySelectorAll('[data-kind]').forEach(x=>x.classList.toggle('active',x===b));limit=12;render()});more.onclick=()=>{limit+=12;render()};
 const dialog=document.querySelector('dialog');document.addEventListener('click',e=>{const link=e.target.closest('a.image-link');if(!link)return;e.preventDefault();dialog.querySelector('img').src=link.href;dialog.querySelector('.title').textContent=link.dataset.title;dialog.querySelector('.original').href=link.href;dialog.showModal()});dialog.querySelector('button').onclick=()=>dialog.close();dialog.onclick=e=>{if(e.target===dialog)dialog.close()};}
@@ -95,7 +106,15 @@ def build_report(visualization_paths, report_path):
                 raise ValueError(f'Unknown frequency reference: {reference}')
             if reference == 'beat' and stage == 'full_piece':
                 raise ValueError('Beat-relative results must use existing musical segments.')
+            context = raw.get('filter_context',
+                              'full_recording' if stage == 'full_piece' else 'cropped_segment')
+            allowed_contexts = (['full_recording'] if stage == 'full_piece'
+                                else ['continuous_recording', 'cropped_segment'])
+            if context not in allowed_contexts:
+                raise ValueError(f'Invalid filter context for {stage}: {source}')
             key = f'{calibration}:{reference}'
+            if context == 'continuous_recording':
+                key += ':continuous_recording'
             if stage in datasets.setdefault(key, {}):
                 raise ValueError(f'Duplicate catalog for {key}/{stage}; select one run.')
             palettes.append(tuple(tuple(settings[k]) for k in ['color_first', 'color_last', 'color_concert']))
@@ -105,6 +124,24 @@ def build_report(visualization_paths, report_path):
                     raise ValueError(f'Observation calibration disagrees with catalog: {source}')
                 if observation.get('frequency_reference', 'hz') != reference:
                     raise ValueError(f'Observation frequency reference disagrees with catalog: {source}')
+                if observation.get('filter_context', context if context != 'continuous_recording' else None) != context:
+                    raise ValueError(f'Observation filter context disagrees with catalog: {source}')
+                if context == 'continuous_recording':
+                    fields = ['covariance_n_samples', 'covariance_duration_s',
+                              'filter_context_n_samples', 'filter_context_duration_s', 'npnts', 'srate']
+                    if any(isinstance(observation.get(f), bool)
+                           or not isinstance(observation.get(f), (int, float))
+                           or not math.isfinite(observation[f]) or observation[f] <= 0 for f in fields):
+                        raise ValueError(f'Invalid continuous filtering sample metadata: {source}')
+                    count, extent, full_count = (observation[f] for f in
+                        ['covariance_n_samples', 'npnts', 'filter_context_n_samples'])
+                    if (not all(float(n).is_integer() for n in [count, extent, full_count])
+                            or not 2 <= count <= extent <= full_count
+                            or not math.isclose(observation['covariance_duration_s'],
+                                                count / observation['srate'], abs_tol=1e-9, rel_tol=1e-12)
+                            or not math.isclose(observation['filter_context_duration_s'],
+                                                full_count / observation['srate'], abs_tol=1e-9, rel_tol=1e-12)):
+                        raise ValueError(f'Inconsistent continuous filtering durations or sample counts: {source}')
                 if reference == 'beat' and not observation.get('beat_frex', 0) > 0:
                     raise ValueError(f'Beat-relative observation lacks its positive beat frequency: {source}')
                 files = as_list(observation.pop('figure_files'))
@@ -145,7 +182,8 @@ def build_report(visualization_paths, report_path):
                     else:
                         counts = Counter(r['Status'] for r in missing)
                         missing_text = 'Unavailable segments: ' + ', '.join(f'{n} {status.replace("_", " ")}' for status, n in sorted(counts.items())) + '. See the core index for individual reasons.'
-            datasets[key][stage] = {'observations': observations, 'overlays': overlays, 'missing_text': missing_text}
+            datasets[key][stage] = {'observations': observations, 'overlays': overlays,
+                                    'missing_text': missing_text, 'filter_context': context}
             if 'matrix_label_settings' in raw:
                 datasets[key][stage]['matrix_label_settings'] = raw['matrix_label_settings']
     if not datasets:
@@ -153,10 +191,15 @@ def build_report(visualization_paths, report_path):
     if any(p != palettes[0] for p in palettes):
         raise ValueError('Catalogs use inconsistent chronological colors.')
     calibrations = [c for c in ['physical', 'legacy'] if any(k.startswith(c+':') for k in datasets)]
-    references = [r for r in ['hz', 'beat'] if any(k.endswith(':'+r) for k in datasets)]
+    references = [r for r in ['hz', 'beat'] if any(k.split(':')[1] == r for k in datasets)]
+    contexts = [c for c in ['continuous_recording', 'cropped_segment']
+                if any(d.get('segment_piece', {}).get('filter_context') == c for d in datasets.values())]
+    if not contexts:
+        contexts = ['continuous_recording']  # No segment result is implied by this selection.
     pieces = sorted({o['piece'] for d in datasets.values() for s in d.values() for o in s['observations']})
     payload = {'datasets': datasets, 'calibrations': calibrations, 'references': references,
-               'default_calibration': calibrations[0], 'pieces': pieces}
+               'default_calibration': calibrations[0], 'pieces': pieces,
+               'filter_contexts': contexts, 'default_filter_context': contexts[0]}
     # Keep the complete numerical catalog once; pages need navigation metadata
     # only, not repeated signed/absolute pattern arrays and eigenspectra.
     ui_payload = {**payload, 'datasets': {}}
@@ -164,7 +207,9 @@ def build_report(visualization_paths, report_path):
         'segment_label', 'ntracks', 'npnts', 'srate', 'srate_confirmed',
         'timing_provenance', 'peak_frequency', 'peak_frequency_normalized',
         'boundary_peak', 'peak_tie_count', 'figures', 'insufficient_cycles',
-        'bandwidth_below_resolution', 'matrix_label_status', 'matrix_label_review'}
+        'bandwidth_below_resolution', 'matrix_label_status', 'matrix_label_review',
+        'filter_context', 'covariance_n_samples', 'covariance_duration_s',
+        'filter_context_n_samples', 'filter_context_duration_s'}
     overlay_fields = {'piece', 'recording', 'title', 'labels', 'ncurves',
         'figures', 'insufficient_cycles_flag', 'bandwidth_below_resolution_flag'}
     for key, stages in datasets.items():
@@ -184,11 +229,13 @@ def build_report(visualization_paths, report_path):
             for key, url, label in [('', 'index.html', 'Overview'), ('full_piece', 'full-pieces.html', 'Full pieces'), ('segment_piece', 'segments.html', 'Musical segments')]) + '</nav>'
         calibration_options = ''.join(f'<option value="{c}">{c.title()}</option>' for c in calibrations)
         reference_options = ''.join(f'<option value="{r}" {"disabled" if r not in references else ""}>{label}</option>' for r, label in [('hz', 'Hz'), ('beat', 'Frequency / beat (segments)')])
+        context_options = ''.join(f'<option value="{c}" {"disabled" if c not in contexts else ""}>{label}</option>'
+            for c, label in [('continuous_recording', 'Continuous recording'), ('cropped_segment', 'Cropped segment')])
         script_data = json.dumps(ui_payload, separators=(',', ':')).replace('</', '<\\/')
         return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{html.escape(title)} · Orchestra FREQ-NESS</title><style>{CSS}{palette_css}</style></head><body data-stage="{stage}" data-piece="{piece}">
 <header><div class="muted">ORCHESTRA STUDY · MATLAB FIGURES</div><h1>{html.escape(title)}</h1>
-<div class="panel filters"><label>Filter calibration<select id="calibration">{calibration_options}</select></label><label>Frequency reference<select id="reference">{reference_options}</select></label></div>{nav}
-<div class="note"><strong id="provenance"></strong><br><span id="tempo-context"></span><br>Component 1 and complete-spectrum H2 are shown separately. Every curve is one observation, without averaging. Spatial displays use its highest analyzed component-1 bin; boundary maxima are flagged. Magnitudes affect displays only; signed cores are preserved.<br><span id="label-context"></span></div>
+<div class="panel filters"><label>Filter calibration<select id="calibration">{calibration_options}</select></label><label>Frequency reference<select id="reference">{reference_options}</select></label><label>Segment filtering<select id="filter-context">{context_options}</select></label></div>{nav}
+<div class="note"><strong id="provenance"></strong><br><span id="filter-context-note"></span><br><span id="tempo-context"></span><br>Component 1 and complete-spectrum H2 are shown separately. Every curve is one observation, without averaging. Spatial displays use its highest analyzed component-1 bin; boundary maxima are flagged. Magnitudes affect displays only; signed cores are preserved.<br><span id="label-context"></span></div>
 <div class="legend"><span>First</span><span class="gradient"></span><span>Last rehearsal / musical segment</span><span class="purple"></span><span>Concerts; Concert 2 dashed</span></div></header><main>{body}</main>
 <footer><span id="coverage"></span> <a href="figure_catalog.json">Figure catalog and numerical values</a>.<br>H2 = −ln Σp², normalized across the complete eigenspectrum. Raw H2 depends on channel count. Leading components are ranked independently at each frequency.<br>Absolute coordinate and XY-magnitude overhead views use separate, recorded observation-level maxima; matrices retain raw absolute weights. These show relative spatial distributions, not cross-recording absolute movement amplitudes. Z is unmeasured. Provisional labels do not establish recording-specific identities. Playing-status weighting/masking remains unimplemented.<br>Audio/frame alignment remains unresolved; the 25 Hz analysis rate is user-confirmed, not independently verified camera metadata. Existing WAV segments differ from Peter's new score sections. Boundary maxima need not be interior spectral peaks, and short segments may not resolve the narrowest filters. These descriptive plots do not test the plasticity hypothesis.</footer>
 <script>const DATA={script_data};{JS}</script></body></html>'''
@@ -203,6 +250,7 @@ def build_report(visualization_paths, report_path):
             (report_path/filename).write_text(page(name+(' · '+piece.title() if piece else ''), body, stage, piece))
     (report_path/'figure_catalog.json').write_text(json.dumps(payload, indent=2))
     validation = {'calibrations': calibrations, 'frequency_references': references,
+        'filter_contexts': contexts, 'default_filter_context': contexts[0],
         'default_calibration': calibrations[0], 'original_figures': len(figure_paths),
         'all_figure_paths_exist': True, 'datasets': {k: {s: {'observations': len(v['observations']), 'overlay_pairs': len(v['overlays'])} for s, v in d.items()} for k, d in datasets.items()}}
     (report_path/'report_validation.json').write_text(json.dumps(validation, indent=2))

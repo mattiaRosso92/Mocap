@@ -9,8 +9,9 @@ functions directly. It does not perform preprocessing or modify the toolbox.
 1. **Block 0:** edit the central `CFG` settings and initialize the toolbox.
 2. **Block 1:** estimate one whole-ensemble FREQNESS solution per complete
    recording under `data/full-piece-data-fixed-despiked`.
-3. **Block 2:** estimate each supplied musical-section CSV listed in the
-   manifests under `data/segment-piece-data-fixed-despiked`.
+3. **Block 2:** estimate each supplied musical section using its manifest
+   sample range. By default, filter the corresponding full recording and
+   select that section's samples for both covariance matrices.
 4. **Block 3:** load saved cores and visualize landscapes, labelled activation
    matrices, and static overhead activation patterns.
 
@@ -59,9 +60,9 @@ handover names and the generated `FREQNESS_Output` directory are gitignored.
   Score-section labels are imported explicitly as text, preserving mixed
   labels such as `Start`, `5`, and `10` without numeric coercion.
 
-This first pipeline estimates the whole available ensemble. Instrument-group
-estimation, aggregation across recordings, temporal windows, and statistical
-tests are not part of these blocks.
+This pipeline estimates the whole available ensemble within each recording
+or musical-section covariance window. Instrument-group estimation,
+aggregation across recordings and statistical tests are not part of these blocks.
 
 ## Selection, saving, and resuming
 
@@ -86,6 +87,13 @@ core contains `GED`, `analysis_info`, `CFG`, `frex`, `srate`, `marklabels`, and
 patterns, time series, and toolbox metadata. `marker_position` retains only
 the first coordinate frame for static visualization, avoiding a duplicate
 copy of the complete input trajectories.
+
+Continuous segment runs add a separate settings-derived suffix to their
+results root. `CFG.block2.results_path` and `CFG.block2.output_path` identify
+these results; `CFG.block3.segment_output_path` identifies their figures.
+`CFG.common.results_path` continues to identify the unchanged full-piece and
+historical cropped-segment root. Switching segment context does not reroute
+or recompute full-piece cores.
 
 `analysis_info` records source path/size/modification time, original frame
 bounds, track IDs, scientific settings, the segment manifest row when
@@ -180,18 +188,30 @@ Build the app/offline gallery directly from these MATLAB catalogs:
 python3 build_orchestra_report.py \
   --visualization-path "FREQNESS_Output/physical_logarithmic/<settings>/03_Visualization/leading_H2_empirical_peak_magnitude" \
   --visualization-path "FREQNESS_Output/legacy_logarithmic/<settings>/03_Visualization/leading_H2_empirical_peak_magnitude" \
+  --visualization-path "FREQNESS_Output/physical_logarithmic/<continuous-settings>/03_Visualization/leading_H2_empirical_peak_magnitude" \
+  --visualization-path "FREQNESS_Output/legacy_logarithmic/<continuous-settings>/03_Visualization/leading_H2_empirical_peak_magnitude" \
   --output-path "FREQNESS_Output/report"
 ```
 
 Repeat `--visualization-path` for independently computed runs. Catalogs must
 explicitly identify their calibration and spatial figure roles; duplicate
-runs for one calibration/reference/stage and conflicting metadata are
-rejected. The upstream selector defaults to physical when available and
-preserves the selected calibration in navigation links. Piece, recording,
-search and figure-type filters work within the selected result set.
+runs for one calibration/reference/stage/filter-context and conflicting metadata are
+rejected. The upstream selectors default to physical filters and
+continuous-recording segment filtering when those results are available.
+Navigation preserves both choices and the frequency reference. Full-piece
+results are shared across segment contexts; their context selector is
+disabled. Piece, recording, search and figure-type filters work within the
+selected result set. Historical catalogs lacking context metadata are
+interpreted as cropped segments, never relabelled as continuous results.
+Use the actual `CFG.block3.output_path` for shared full-piece/cropped catalogs
+and `CFG.block3.segment_output_path` for continuous segment catalogs.
 
-Open `FREQNESS_Output/report/index.html`, or serve `FREQNESS_Output` on
-localhost for the in-app browser. The Python script uses the standard
+Open `FREQNESS_Output/report/index.html`, or run
+`python3 -m http.server 8766 --bind 127.0.0.1` from the study directory and
+visit `http://127.0.0.1:8766/FREQNESS_Output/report/index.html` in the app.
+Serving the study root also makes the listening packet's original WAV links
+available. Restart the server after a laptop reboot; the saved reports and
+figures remain on disk. The Python script uses the standard
 library and arranges original MATLAB figures without recomputing analyses.
 The frequency-reference selector enables beat-relative results only when
 corresponding validated catalogs are supplied.
@@ -235,8 +255,9 @@ Even a stable, unambiguous candidate is not an accepted musical beat.
 
 Execution defaults **off**; automatic acceptance is explicitly rejected.
 All analyzed rows require manual beat-level review and retain `tempo_bpm`
-and `beat_hz` as `NaN`, with `eligible_flag=false`. A later reviewed acceptance
-step must record independent beat references before normalized core analysis.
+and `beat_hz` as `NaN`, with `eligible_flag=false`. The separate
+`FREQNESS_Orchestra_TempoReview.m` stage records independent beat references
+before normalized core analysis; it never overwrites estimator candidates.
 Source hashes, exact windows, raw candidates, review reasons and settings
 remain available in resumable caches. Estimation contract version 2 and its
 settings/source signature preserve earlier caches; the outer catalog contract
@@ -260,6 +281,38 @@ with machine estimates initially hidden, and a blank manual-reference CSV.
 Independent beat-level references remain outstanding before any all-segment
 run or motion-frequency normalization.
 
+Build a listening packet from a candidate catalog (or the existing pilot
+bundle) with `build_orchestra_tempo_review.py --results CATALOG
+--output-dir OUTPUT --study-root STUDY`. For the existing pilot, optionally
+pass `--plots-dir` pointing to its original MATLAB plots. Original audio is
+available before the candidate panels are opened. The accompanying
+`manual_reference_template.csv` pins the source catalog, WAV, manifest and
+motion CSV by path and SHA-256; all human judgments start blank. The page
+does not save judgments: save a completed CSV separately. Existing templates
+are preserved when rebuilding the page.
+
+Set `CFG.source_catalog_file`, `CFG.review_file` and `CFG.run_flag=true` in
+`FREQNESS_Orchestra_TempoReview.m` to export a reviewed catalog. Equivalently,
+pass those named fields in `orchestra_tempo_review_overrides` before running
+the script. Review decisions are `accepted`, `rejected`, `variable` or
+`unresolved`; absent or blank decisions remain unresolved. A final decision
+requires the pinned source fields, reviewer, ISO date, independent reference
+method and written evidence. Allowed methods are `manual_listening`,
+`manual_tapping`, `manual_counting` and `score_and_listening`. Accepted rows
+also require a positive BPM and a named beat level. Tapping requires at least
+three increasing beat timestamps inside the WAV. If early/middle/late BPM
+or tap timestamps are supplied, their estimates must agree with an accepted
+scalar within the configurable 5% relative tolerance. This is a consistency
+check, not an automatic beat-selection rule.
+
+Human review may resolve competing machine candidates, including metrical
+ambiguity, without modifying those candidates. Only accepted stable rows
+receive `beat_hz=tempo_bpm/60`; variable, rejected and unresolved rows remain
+ineligible. Reviewed exports have separate hash-keyed output directories and
+retain the original candidate status, diagnostics and provenance. Source
+hash or identity mismatches are errors. Acceptance establishes an audio beat
+reference only: it does not establish audio/motion alignment.
+
 Only a catalog row with `status="accepted"`, `eligible_flag=true` and a
 finite positive beat frequency can enter normalized core analysis.
 
@@ -269,6 +322,7 @@ For a validated tempo catalog, set these Main settings in Block 0:
 CFG.common.frequency_reference = 'beat';
 CFG.common.tempo_file = '/path/to/tempo_catalog.json';
 CFG.common.beat_ratios = (1:16)/8;
+CFG.common.audio_alignment_status = 'verified'; % Only after an actual timing audit.
 CFG.block1.run_flag = false;
 CFG.block2.run_flag = true;
 CFG.block3.stages = "segment_piece";
@@ -289,26 +343,33 @@ manifest hashes must match the accepted tempo mapping. Missing or review
 tempos are recorded in the segment core index and skipped. Source clocks
 remain unresolved: exact file identity does not establish audio/frame
 alignment, and no time warping or correction is applied.
+The default continuous-recording route holds otherwise accepted tempos for
+review until `CFG.common.audio_alignment_status` is explicitly `verified`.
+Do not set that field merely because a WAV has an accepted BPM.
 
 Beat landscapes align observations on the shared ratio grid, while spatial
 patterns retain their selected physical-Hz peak. Crosses mark bins below the
 saved minimum cycle count (default three). Triangles mark filter FWHM below
-the segment's Fourier spacing, `1/duration`; the saved metadata include
+the filtering input's Fourier spacing, `1/duration`; the saved metadata include
 cycles, FWHM, spacing and bins per FWHM. These are descriptive resolution
-diagnostics, not a validity guarantee. All bins remain visible. Include
+diagnostics, not a validity guarantee. For continuous filtering, cycle counts
+use the section covariance duration and Fourier spacing uses the full
+recording duration. All bins remain visible. Include
 these segment catalogs as additional `--visualization-path` arguments to
 enable the explorer's frequency/beat selector.
 
-## Continuous filtering with section-specific covariances: audited proposal
+## Continuous filtering with section-specific covariances
 
-Block 2 currently still analyzes the supplied segment CSVs. The unchanged
-toolbox can instead filter a complete recording and estimate both covariance
-matrices on one section by excluding the complement with `bad_segments`:
+Block 2 defaults to `CFG.block2.filter_context='continuous_recording'`.
+It filters the complete recording and estimates both covariance matrices
+on one section by excluding the complement with the unchanged toolbox's
+`bad_segments` argument. Set `filter_context='cropped_segment'` to reproduce
+the prior cropped-input analysis and its existing cache route.
 
 ```matlab
 % Manifest bounds: zero-based, half-open [start_row_index,end_row_index_exclusive).
 idx_section = (start_row_index+1):end_row_index_exclusive;
-idx_excluded = union(setdiff(1:npnts_full,idx_section),idx_known_bad);
+idx_excluded = setdiff(1:npnts_full,idx_section);
 % Pass the full position array, duration=[], and bad_segments=idx_excluded.
 ```
 
@@ -318,7 +379,7 @@ interval list. Both the broadband reference and narrowband covariance use
 the retained section, with within-section centering and an N−1 denominator.
 Filtering receives the full recording; samples are neither zeroed nor chopped.
 The exclusion applies to all channels and does not implement musician-specific
-playing-status weights.
+playing-status weights. No additional bad-sample list is inferred.
 
 The 28 November audit verified that all 351 existing segment CSVs equal
 their corresponding full-recording row slices exactly, including 41,779,254
@@ -336,17 +397,40 @@ error 1.51e−14), and distinguished this from cropping or a full-piece
 reference covariance. Continuous context avoids introducing a filter boundary
 at each section, but neighboring music still contributes through the filter,
 whole-record endpoint effects remain, and short covariance windows contain
-limited cycles/effective information. Future outputs must distinguish filter
-context duration from covariance-window duration.
+limited cycles/effective information. Saved metadata and figure captions
+distinguish filter context from covariance-window duration. Low-cycle and
+bandwidth-resolution flags are available for both Hz and beat-relative
+continuous results; they are not interchangeable.
 
-This is a validated proposal, not an implemented Block 2 change. The toolbox
-returns full-record projected time series even when covariances exclude most
-samples. Retaining them separately for all 351 sections would require about
-14.69 GiB per calibration before compression, versus 1.03 GiB for the current
-cropped sections. A future implementation needs an explicit storage policy,
-separate output routing and section metadata; existing cores remain intact.
-Audit scripts and results are in the ignored
-`FREQNESS_Output/_Audit_2026-11-28_continuous_windows` folder.
+The supplied segment CSV must exactly match its manifest-selected full-record
+rows, track order and frame IDs before estimation. Full input, manifest and
+segment provenance are checked again when reusing a core; changed context
+cannot silently reuse an old estimate. A missing supplied segment stays
+missing even if the corresponding full-record rows exist.
+
+The full recording and XYZ adapter are loaded once per recording. Every core
+retains the toolbox's full-record projected time series; these require about
+14.69 GiB per calibration before compression, versus 1.03 GiB for cropped
+sections. Nothing is truncated after estimation. Core metadata record full
+input counts, section bounds, covariance sample indices/counts, exclusion
+indices and source hashes. Published `npnts` still describes the section,
+with separate covariance and filter-context counts. Overhead coordinates
+come from the section's first frame.
+
+Continuous cores and figures use a distinct signature and output directory.
+Full-piece and cropped routes remain unchanged. An audio-only beat correction
+does not change existing Hz cores. If the movement section boundaries change,
+the affected section covariances, cores and figures need recomputing; current
+per-section calls also repeat full-record filtering. The current implementation
+does not cache narrowband recordings across alternative segmentations.
+Keep original motion manifests unchanged when documenting an audio-only
+timing correction: the current cache checks the complete manifest hash, so
+editing any manifest field rejects reuse of its cached section cores even
+if the row bounds happen to be unchanged. A verified audio/score crosswalk
+should be a separate artifact; that integration remains deferred.
+Independent audit artifacts are in the ignored
+`FREQNESS_Output/_Audit_2026-11-28_continuous_windows` and
+`FREQNESS_Output/_Run_2026-11-29_continuous_review` folders.
 
 
 ## Validation
@@ -358,6 +442,8 @@ results = runtests({ ...
     'Rosso_et_al_Orchestra_inPreparation/tests/testOrchestraPipeline.m', ...
     'Rosso_et_al_Orchestra_inPreparation/tests/testOrchestraSpatialDisplays.m', ...
     'Rosso_et_al_Orchestra_inPreparation/tests/testOrchestraBeatCore.m', ...
+    'Rosso_et_al_Orchestra_inPreparation/tests/testOrchestraContinuousCore.m', ...
+    'Rosso_et_al_Orchestra_inPreparation/tests/testOrchestraTempoReview.m', ...
     'Rosso_et_al_Orchestra_inPreparation/tests/testOrchestraLabels.m', ...
     'FREQNESS_Mocap_Toolbox/tests/testFREQNESSFilterWidthsMocap.m'});
 assertSuccess(results)
@@ -377,6 +463,7 @@ visualization. Run the gallery contract tests with:
 
 ```sh
 python3 Rosso_et_al_Orchestra_inPreparation/tests/test_orchestra_report.py
+python3 Rosso_et_al_Orchestra_inPreparation/tests/test_orchestra_tempo_review.py
 ```
 
 Run `tests/testOrchestraTempo.m` separately with the pinned MIR dependency
@@ -392,12 +479,54 @@ musician labels and not-playing exclusions remain deferred.
 | Task | Status | Criticality or follow-up |
 | --- | --- | --- |
 | 1 — Sampling rate | Implemented: 25 Hz, user-confirmed | Independent camera metadata and audio/frame alignment remain unresolved. |
-| 2 — Filter comparison | Complete: physical and matched legacy | Both calibrations have 27 full-piece and 351 segment cores; the new legacy spectra reproduce the archive exactly. |
-| 3 — Segment tempo | Implemented; six synthetic tests passed; 15-WAV/522-window pilot completed | All 15 clips triggered competing-periodicity screening. Listening packet is ready; independent beat-level references remain outstanding. No tempos are accepted and no beat-normalized study result has been published. |
-| 4 — Spatial displays | Complete: both calibrations exported | Absolute coordinates and XY norms retain signed cores and record their display denominators. |
-| 5 — Musician labels | Complete: 756 provisional labelled matrices published | Uses the named Carmen demo's numeric-ID assignments, retaining Track_ID beside each label. **Peter Keller must double-check by visual inspection**: recording-specific correspondence is unverified and historical violin assignments differ. |
-| 6 — Annotation-based weighting/masking of non-playing musicians | Not implemented; method to discuss | Continuous full-record filtering with section-specific covariance exclusion is verified as feasible, but this common time mask does not implement musician-specific activity weights. No playing-status weighting or exclusion is applied. |
+| 2 — Filter comparison | Complete: physical/legacy and continuous/cropped selectors | Each calibration has 27 shared full-piece, 351 cropped and 351 continuous segment cores. Continuous filtering is the default. One supplied Giant D2/R2 Start segment remains missing. The earlier cropped legacy spectra reproduce the archive exactly. |
+| 3 — Segment tempo | Candidate estimation and separate human-review stage implemented; 15-WAV/522-window pilot and listening packet ready | All 15 clips triggered competing-periodicity screening. Independent beat-level references remain outstanding. Reviewed acceptance preserves candidates and requires documented evidence; no real tempos are accepted and no beat-normalized study result has been published. |
+| 4 — Spatial displays | Complete: both calibrations and segment contexts exported | Absolute coordinates and XY norms retain signed cores and record their display denominators; patterns use each observation's empirical leading-component maximum. |
+| 5 — Musician labels | Complete: 1,458 provisional labelled matrices available across full/cropped/continuous results | Uses the named Carmen demo's numeric-ID assignments, retaining Track_ID beside each label. **Peter Keller must double-check by visual inspection**: recording-specific correspondence is unverified and historical violin assignments differ. |
+| 6 — Annotation-based weighting/masking of non-playing musicians | Not implemented; method to discuss | B implements continuous full-record filtering with section-specific covariance exclusion. This common time mask does not implement musician-specific activity weights; no playing-status weighting or exclusion is applied. |
 | 3+6 — Section/tempo/weighting integration | Deferred | Map existing WAV and motion segments to Peter's score sections so tempo normalization and playing-status weights refer to the same intervals. |
+
+The A/B integration passes 45 MATLAB study tests and 15 Python tests (eight
+gallery and seven listening-packet tests). An explicit comma delimiter fixed
+the review importer for blank human-reference columns. Representative
+continuous analyses and figures passed for Carmen D2/R1 and Juliet Concert 1
+under both calibrations. Applying the real blank reference template leaves
+all 15 pilot clips unresolved and none eligible. Browser checks cover
+continuous/cropped and physical/legacy switching, shared full-piece results,
+labelled matrices, XY norms, image enlargement, original audio links and
+initially hidden candidate panels.
+
+On 29 November, production completed all **702 continuous segment cores**
+(351 per calibration) and **2,916 new PNGs**. The combined explorer references
+4,610 original MATLAB figures across full pieces and both segment contexts;
+it selects labelled matrices while retaining their unlabelled exports on
+disk. Each continuous calibration contributes 351 observations and 27 pairs
+of component-1/H2 overlays. It opens with physical filters and continuous
+recording context. The report is in
+`FREQNESS_Output/_Run_2026-11-29_continuous_review/report/index.html`; the
+15-clip review packet is in
+`FREQNESS_Output/_Run_2026-11-29_tempo_review_packet/index.html`.
+
+The independent production audit passed for all 702 cores: identical inputs
+and section bounds across calibrations, verified full-source/manifest hashes,
+full projection dimensions and sampled endpoints/section boundaries,
+complete finite spectra, filter widths, section cycle counts and full-input
+Fourier spacing. The audit reads small time-series slices rather than testing
+every value of the full projection tensor. Published H2 and signed spatial
+patterns matched their cores exactly, and absolute/XY displays passed the
+numerical comparisons. All 278 toolbox source files and 8,680 protected
+historical output files retained their original hashes and metadata. The
+completed explorer passed browser checks with all result sets present.
+
+The new cores occupy approximately **26.4 GiB** in total; about 18.8 GiB
+remained free after the run. Physical and legacy continuous results contain
+163 and 36 frequency-boundary maxima respectively, still flagged in the
+explorer. No configured bins fall below three section cycles or below one
+full-input Fourier bin per filter FWHM. Passing these descriptive screens
+does not establish effective sample independence, remove neighboring-section
+filter influence, or demonstrate the plasticity hypothesis. Tempo acceptance,
+verified audio/motion alignment and Peter's score-section crosswalk remain
+separate outstanding scientific steps.
 
 Before the label addition, the integrated study/calibration suite passed
 34 MATLAB tests and the gallery contract suite passed four Python tests. The separate tempo
