@@ -214,7 +214,8 @@ available. Restart the server after a laptop reboot; the saved reports and
 figures remain on disk. The Python script uses the standard
 library and arranges original MATLAB figures without recomputing analyses.
 The frequency-reference selector enables beat-relative results only when
-corresponding validated catalogs are supplied.
+corresponding catalogs are supplied. Provisional and reviewed normalization
+are separate choices; provisional results never become reviewed by displaying them.
 
 ## Empirical tempo and beat-relative segments
 
@@ -278,8 +279,9 @@ musical tempo changes. No clip passed the scalar-candidate screen, and none
 was accepted. The ignored `_Run_2026-11-28_tempo_explicit_windows` output
 folder contains original-audio links, 15 candidate plots, a listening page
 with machine estimates initially hidden, and a blank manual-reference CSV.
-Independent beat-level references remain outstanding before any all-segment
-run or motion-frequency normalization.
+Independent beat-level references remain outstanding for reviewed normalization.
+The separately labelled provisional policy below allows exploratory normalization
+without treating these references or audio/motion alignment as verified.
 
 Build a listening packet from a candidate catalog (or the existing pilot
 bundle) with `build_orchestra_tempo_review.py --results CATALOG
@@ -313,8 +315,9 @@ retain the original candidate status, diagnostics and provenance. Source
 hash or identity mismatches are errors. Acceptance establishes an audio beat
 reference only: it does not establish audio/motion alignment.
 
-Only a catalog row with `status="accepted"`, `eligible_flag=true` and a
-finite positive beat frequency can enter normalized core analysis.
+Under the default `CFG.common.tempo_policy='reviewed'`, only a catalog row
+with `status="accepted"`, `eligible_flag=true` and a finite positive beat
+frequency can enter normalized core analysis.
 
 For a validated tempo catalog, set these Main settings in Block 0:
 
@@ -357,6 +360,51 @@ use the section covariance duration and Fourier spacing uses the full
 recording duration. All bins remain visible. Include
 these segment catalogs as additional `--visualization-path` arguments to
 enable the explorer's frequency/beat selector.
+
+### Provisional normalization and segment means
+
+For exploratory inspection before review, explicitly set
+`CFG.common.tempo_policy='provisional_whole_wav'` and point `tempo_file` to
+an unchanged raw candidate catalog. Use the same segment-only settings as
+above, but **keep `audio_alignment_status="unresolved"`**. This policy uses
+`whole_primary_bpm/60`, the first-ranked whole-WAV MIR estimate, with no octave
+correction. This is MIR’s first-ranked candidate, not a re-ranking by the
+reported interpolated peak strengths. It does not use the median of potentially mixed window beat
+levels. A row must have an estimated, finite positive whole-WAV candidate,
+`status="needs_review"`, `eligible_flag=false`, and manual review required.
+Missing or unusable candidates remain excluded. Both calibration choices
+and both segment filtering contexts are supported.
+
+These are genuinely new beat-relative core estimates. Separate settings
+signatures and output routes include the provisional policy. Cores retain
+the unchanged candidate row, selection rule, selected BPM, catalog/WAV
+hashes, and **unresolved** alignment. The explorer labels this reference
+**Frequency / beat — PROVISIONAL** and displays a verification warning.
+The reviewed route retains its acceptance and alignment checks. Musical
+segments default to normalized results (reviewed when available, otherwise
+provisional); Hz remains selectable. Full pieces always use Hz, including
+overview counts, and returning to segments restores the normalized default.
+**Musical beat level (including half/double ambiguity), within-segment tempo
+stability, and WAV-to-motion alignment still need verification.** A scalar
+whole-WAV candidate can be misleading in a segment with changing tempo.
+
+`CFG.block3.segment_mean_flag=true` adds a thick black line to each recording's
+component-1 and H2 segment landscapes, alongside all individual curves.
+Each available segment has equal weight at each native frequency bin; longer
+segments do not receive more weight. Hz means use the common Hz grid; normalized
+means use the common dimensionless ratio grid, with no interpolation or
+smoothing. H2 is averaged after computing each segment's entropy. Missing
+segments are not imputed, and the legend records the contributor count.
+Bins flagged for limited cycles or bandwidth remain included in the mean.
+A sharper normalized mean is an exploratory observation, not validation of
+the chosen beat estimates or evidence by itself for the plasticity hypothesis.
+
+Mean overlays and numerical arrays are saved in `overlays_segment_mean` and
+`figure_catalog_segment_mean.json`. Existing individual spatial exports,
+Hz cores, and earlier overlay files are preserved. The report builder follows `figure_catalog_selection.json` from the latest
+segment export, so disabling means cannot silently select an earlier mean
+catalog. For exports without this selection file, it prefers the mean catalog
+when available. It checks the arithmetic against the saved individual curves. Full-piece session overlays are unchanged.
 
 ## Continuous filtering with section-specific covariances
 
@@ -470,7 +518,8 @@ Run `tests/testOrchestraTempo.m` separately with the pinned MIR dependency
 available, before any real-audio tempo run. Known-tempo candidates must pass
 the unchanged 2-BPM tolerance using the same broad search bounds. Then inspect
 representative real audio against independent human beat references before
-expanding to the remaining segments. Automatic acceptance is unavailable.
+reviewed acceptance. The explicitly provisional policy may cover the remaining
+segments while retaining all unverified flags. Automatic acceptance is unavailable.
 New score-section mapping, verification of provisional
 musician labels and not-playing exclusions remain deferred.
 
@@ -479,14 +528,67 @@ musician labels and not-playing exclusions remain deferred.
 | Task | Status | Criticality or follow-up |
 | --- | --- | --- |
 | 1 — Sampling rate | Implemented: 25 Hz, user-confirmed | Independent camera metadata and audio/frame alignment remain unresolved. |
-| 2 — Filter comparison | Complete: physical/legacy and continuous/cropped selectors | Each calibration has 27 shared full-piece, 351 cropped and 351 continuous segment cores. Continuous filtering is the default. One supplied Giant D2/R2 Start segment remains missing. The earlier cropped legacy spectra reproduce the archive exactly. |
-| 3 — Segment tempo | Candidate estimation and separate human-review stage implemented; 15-WAV/522-window pilot and listening packet ready | All 15 clips triggered competing-periodicity screening. Independent beat-level references remain outstanding. Reviewed acceptance preserves candidates and requires documented evidence; no real tempos are accepted and no beat-normalized study result has been published. |
-| 4 — Spatial displays | Complete: both calibrations and segment contexts exported | Absolute coordinates and XY norms retain signed cores and record their display denominators; patterns use each observation's empirical leading-component maximum. |
-| 5 — Musician labels | Complete: 1,458 provisional labelled matrices available across full/cropped/continuous results | Uses the named Carmen demo's numeric-ID assignments, retaining Track_ID beside each label. **Peter Keller must double-check by visual inspection**: recording-specific correspondence is unverified and historical violin assignments differ. |
-| 6 — Annotation-based weighting/masking of non-playing musicians | Not implemented; method to discuss | B implements continuous full-record filtering with section-specific covariance exclusion. This common time mask does not implement musician-specific activity weights; no playing-status weighting or exclusion is applied. |
+| 2 — Filter comparison | Complete: physical/legacy and continuous/cropped selectors | Each calibration has 27 shared full-piece Hz results and 351 segments per filtering context and frequency reference (Hz or provisional beat). Continuous filtering is the default. One supplied Giant D2/R2 Start segment remains missing. The earlier cropped legacy spectra reproduce the archive exactly. |
+| 3 — Segment tempo | **PROVISIONAL normalization implemented, computed and audited.** Segments open normalized by default; the separate reviewed route remains available. | **VERIFICATION STILL REQUIRED: musical beat level / half-double ambiguity, within-segment tempo stability, and WAV-to-motion alignment.** Provisional selection uses the first-ranked whole-WAV MIR candidate without octave correction; all 351 candidates remain unaccepted. The 15-clip listening packet remains available for human review. |
+| 4 — Spatial displays | Complete: both calibrations, segment contexts and frequency references exported | Absolute coordinates and XY norms retain signed cores and record their display denominators; patterns use each observation's empirical leading-component maximum. |
+| 5 — Musician labels | Complete: 2,862 provisional labelled matrices across full pieces and all segment configurations | Uses the named Carmen demo's numeric-ID assignments, retaining Track_ID beside each label. **Peter Keller must double-check by visual inspection**: recording-specific correspondence is unverified and historical violin assignments differ. |
+| 6 — Annotation-based weighting/masking of non-playing musicians | Sensitivity experiment complete; **toolbox feature not implemented** | Removal, zero padding and independent-noise padding were compared across amplitudes/seeds; the numerical helpers passed a three-case actual MATLAB crosscheck. Post-filter covariance masking is under discussion. The study still uses all musicians; its common time mask does not apply playing-status weights. |
 | 3+6 — Section/tempo/weighting integration | Deferred | Map existing WAV and motion segments to Peter's score sections so tempo normalization and playing-status weights refer to the same intervals. |
 
-The A/B integration passes 45 MATLAB study tests and 15 Python tests (eight
+The provisional production run completed **1,404 new segment cores**: 351
+segments under both calibrations and both filtering contexts. The explorer
+now includes **9,038 original MATLAB figures** and **216 component-1/H2
+segment-overlay pairs with equal-weight means**, covering the Hz and
+provisional beat references. Full pieces retain their Hz session overlays.
+The current report is
+`FREQNESS_Output/_Run_2026-11-29_provisional_beat_mean/report/index.html`.
+Opening segments defaults to physical filters, continuous context and
+provisional normalization. Returning from Full pieces restores the normalized
+segment default; an explicit Hz selection remains available within segments.
+
+Validation passed: 48 MATLAB study tests, 17 Python tests (10 gallery and
+seven listening-packet tests), four real-data smoke configurations, and a
+targeted MATLAB check that switching segment means off selects the standard
+catalog without deleting either export. The production audit checked all
+1,404 normalized cores, all 216 mean pairs and all eight explorer configurations.
+Complete eigenspectra, H2, empirical peaks, signed patterns, XY magnitudes,
+filter widths, time-series dimensions and selected boundary samples passed;
+the maximum display difference was below `1.2e-13`. It did not read every
+sample of every projection tensor. All 13,798 protected earlier outputs kept
+their sizes and modification times; all 278 toolbox source hashes were
+unchanged. Browser navigation, default references, provisional banners,
+labelled matrices, XY views and image enlargement passed. Audit JSONs and
+logs are in the same ignored run directory.
+
+Normalized support diagnostics remain descriptive, with no bins omitted:
+
+| Calibration / filtering context | Boundary maxima / 351 segments | Bins below three section cycles / 5,616 | Bins with filter FWHM below input Fourier spacing / 5,616 |
+| --- | ---: | ---: | ---: |
+| Physical / continuous | 258 | 45 | 0 |
+| Legacy / continuous | 91 | 45 | 0 |
+| Physical / cropped | 282 | 45 | 211 |
+| Legacy / cropped | 22 | 45 | 2,079 |
+
+Continuous filtering increases input duration, not the cycles available in
+the covariance window. Frequent boundary maxima, unverified beat candidates
+and unresolved audio/motion alignment limit interpretation. The means are
+descriptive summaries; they do not establish stronger beat coupling or test
+the plasticity hypothesis.
+
+The task-6 experiment is separate from the study analyses and is ignored by Git:
+`FREQNESS_Output/_Run_2026-11-29_noise_padding_experiment/REPORT.txt`.
+It used synthetic networks and one real-coordinate stress test with an
+**artificial** excluded subset; no actual playing status was inferred. Tiny
+independent noise was effectively equivalent to zero padding under the current
+regularization, while padding differed from channel removal. All-zero channels
+have zero raw covariance, not maximal covariance. The experiment replaced entire
+traces; it does not validate switching measured positions to zeros/noise inside
+intervals before filtering. No toolbox function or activity-weighting feature
+was changed. The proposed implementation would preserve continuous filtering
+and apply section-specific channel masks to both covariance matrices before
+regularization; this remains a design decision.
+
+The earlier A/B integration passed 45 MATLAB study tests and 15 Python tests (eight
 gallery and seven listening-packet tests). An explicit comma delimiter fixed
 the review importer for blank human-reference columns. Representative
 continuous analyses and figures passed for Carmen D2/R1 and Juliet Concert 1
@@ -496,7 +598,7 @@ continuous/cropped and physical/legacy switching, shared full-piece results,
 labelled matrices, XY norms, image enlargement, original audio links and
 initially hidden candidate panels.
 
-On 29 November, production completed all **702 continuous segment cores**
+Earlier on 29 November, the Hz run completed all **702 continuous segment cores**
 (351 per calibration) and **2,916 new PNGs**. The combined explorer references
 4,610 original MATLAB figures across full pieces and both segment contexts;
 it selects labelled matrices while retaining their unlabelled exports on
@@ -507,7 +609,7 @@ recording context. The report is in
 15-clip review packet is in
 `FREQNESS_Output/_Run_2026-11-29_tempo_review_packet/index.html`.
 
-The independent production audit passed for all 702 cores: identical inputs
+The independent audit of that Hz run passed for all 702 cores: identical inputs
 and section bounds across calibrations, verified full-source/manifest hashes,
 full projection dimensions and sampled endpoints/section boundaries,
 complete finite spectra, filter widths, section cycle counts and full-input
@@ -518,8 +620,8 @@ numerical comparisons. All 278 toolbox source files and 8,680 protected
 historical output files retained their original hashes and metadata. The
 completed explorer passed browser checks with all result sets present.
 
-The new cores occupy approximately **26.4 GiB** in total; about 18.8 GiB
-remained free after the run. Physical and legacy continuous results contain
+Those continuous Hz cores occupy approximately **26.4 GiB** in total; about 18.8 GiB
+remained free immediately after that run. Physical and legacy continuous Hz results contain
 163 and 36 frequency-boundary maxima respectively, still flagged in the
 explorer. No configured bins fall below three section cycles or below one
 full-input Fourier bin per filter FWHM. Passing these descriptive screens

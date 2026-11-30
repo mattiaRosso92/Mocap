@@ -122,7 +122,7 @@ fixture = make_fixture();
 cleanup = onCleanup(@() rmdir(fixture.root,'s'));
 execute_pipeline(testCase,fixture,[false true false],"physical","");
 state = execute_pipeline(testCase,fixture,[false false true],"physical","");
-catalog_file = fullfile(state.CFG.block3.segment_output_path,'segment_piece','figure_catalog.json');
+catalog_file = fullfile(state.CFG.block3.segment_output_path,'segment_piece','figure_catalog_segment_mean.json');
 catalog = jsondecode(fileread(catalog_file));
 verifyEqual(testCase,string(catalog.filter_context),"continuous_recording");
 verifyEqual(testCase,numel(catalog.observations),3);
@@ -155,6 +155,35 @@ verifyEqual(testCase,saved.GED.frex_norm,[.5;1;2],'AbsTol',1e-12);
 verifyEqual(testCase,saved.analysis_info.tempo_provenance.motion_duration_s,80/25);
 verifyEqual(testCase,saved.analysis_info.frequency_support.cycles_observed,[.5;1;2]*80/25,'AbsTol',1e-12);
 verifyEqual(testCase,size(saved.GED.ts,2),fixture.npnts);
+end
+
+function testProvisionalContinuousModePreservesUnresolvedAlignment(testCase)
+fixture = make_fixture();
+cleanup = onCleanup(@() rmdir(fixture.root,'s'));
+catalog = jsondecode(fileread(fixture.tempo_file));
+for rowi = 1:numel(catalog.observations)
+    catalog.observations(rowi).status = 'needs_review';
+    catalog.observations(rowi).eligible_flag = false;
+    catalog.observations(rowi).manual_review_required_flag = true;
+    catalog.observations(rowi).tempo_bpm = NaN;
+    catalog.observations(rowi).beat_hz = NaN;
+    catalog.observations(rowi).whole_primary_bpm = 120;
+    catalog.observations(rowi).whole_analysis_status = 'estimated';
+    catalog.observations(rowi).method = 'mirtempo_spectralflux_autocor_explicit_windows_untracked';
+    catalog.observations(rowi).review_reasons = 'competing_periodicities';
+end
+file_id = fopen(fixture.tempo_file,'w');
+fprintf(file_id,'%s',jsonencode(catalog)); fclose(file_id);
+state = execute_pipeline(testCase,fixture,[false true false],"physical","","beat", ...
+    "unresolved","provisional_whole_wav");
+verifyEqual(testCase,nnz(state.SEG.Status == "saved"),3);
+saved = load(state.SEG.CoreFile(1));
+verifyEqual(testCase,saved.GED.frex,2*[.5;1;2],'AbsTol',1e-12);
+verifyEqual(testCase,size(saved.GED.ts,2),fixture.npnts);
+verifyEqual(testCase,saved.analysis_info.normalization_status,"provisional");
+verifyEqual(testCase,saved.analysis_info.tempo_provenance.audio_alignment_status,"unresolved");
+verifyEqual(testCase,saved.analysis_info.frequency_support.motion_duration_s,80/25);
+verifyFalse(testCase,saved.analysis_info.tempo_provenance.observation.eligible_flag);
 end
 
 function fixture = make_fixture()
@@ -218,9 +247,10 @@ file_id = fopen(fixture.tempo_file,'w');
 fprintf(file_id,'%s',jsonencode(catalog)); fclose(file_id);
 end
 
-function state = execute_pipeline(testCase,fixture,run_blocks,calibration,context,reference,alignment)
+function state = execute_pipeline(testCase,fixture,run_blocks,calibration,context,reference,alignment,tempo_policy)
 if nargin < 6; reference = "hz"; end
 if nargin < 7; alignment = "unresolved"; end
+if nargin < 8; tempo_policy = "reviewed"; end
 code = testCase.TestData.pipeline_text;
 start = strfind(code,'%% BLOCK 0 -');
 code = code(start(1):end);
@@ -231,6 +261,8 @@ code = strrep(code,'CFG.common.data_path = fullfile(path_study,''concertproject_
 code = strrep(code,'CFG.common.output_path = fullfile(path_study,''FREQNESS_Output'');', ...
     sprintf('CFG.common.output_path = ''%s'';',fixture.output_path));
 code = strrep(code,'CFG.common.tempo_file = '''';',sprintf('CFG.common.tempo_file = ''%s'';',fixture.tempo_file));
+code = strrep(code,'''reviewed'',{''reviewed'',''provisional_whole_wav''}', ...
+    sprintf('''%s'',{''reviewed'',''provisional_whole_wav''}',tempo_policy));
 code = strrep(code,'CFG.common.audio_alignment_status = "unresolved";', ...
     sprintf('CFG.common.audio_alignment_status = "%s";',alignment));
 code = strrep(code,'validatestring(''hz'',{''hz'',''beat''})', ...

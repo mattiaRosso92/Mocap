@@ -138,16 +138,57 @@ overlay_axes = findall(state.overlay_figure,'Type','axes');
 verifyEqual(testCase,overlay_axes.XLabel.String, ...
     'Frequency / segment beat frequency (dimensionless)');
 curves = findall(overlay_axes,'Type','line','HandleVisibility','on');
-verifyNumElements(testCase,curves,3);
-for curvei = 1:3
+verifyNumElements(testCase,curves,4);
+for curvei = 1:4
     verifyEqual(testCase,curves(curvei).XData,[.125 .25 .5]);
 end
 verifyTrue(testCase,any(contains(string(overlay_axes.Title.String), ...
     'fewer than 3 motion cycles')));
 catalog = jsondecode(fileread(fullfile(fixture.CFG.block3.output_path, ...
-    'segment_piece','figure_catalog.json')));
+    'segment_piece','figure_catalog_segment_mean.json')));
 verifyEqual(testCase,string(catalog.settings.frequency_reference),"beat");
 verifyTrue(testCase,catalog.overlays.insufficient_cycles_flag);
+verifyEqual(testCase,catalog.overlays.segment_mean.nsegments,3);
+verifyEqual(testCase,catalog.overlays.segment_mean.component1',mean(vertcat(observations.component1),1),'AbsTol',1e-12);
+verifyEqual(testCase,catalog.overlays.segment_mean.H2',mean(vertcat(observations.H2),1),'AbsTol',1e-12);
+mean_curve = findall(overlay_axes,'Type','line','Tag','segment_mean');
+verifyEqual(testCase,mean_curve.YData,mean(vertcat(observations.H2),1),'AbsTol',1e-12);
+verifyEqual(testCase,mean_curve.Color,[0 0 0]);
+end
+
+function testHzSegmentMeanUsesEqualWeightsWithoutReplacingCurves(testCase)
+fixture = make_beat_fixture();
+fixture.CFG.common.frequency_reference = 'hz';
+figures_before = findall(groot,'Type','figure');
+cleanup = onCleanup(@() remove_fixture(fixture.root,figures_before));
+for filei = 1:3
+    saved = load(fixture.core_files(filei));
+    leading = [20 50 30]+5*filei;
+    saved.GED.evals = [leading;repmat((100-leading)/8,8,1)];
+    saved.GED.frex = [.5 1 2];
+    saved.GED = rmfield(saved.GED,{'frex_norm','beat_frex'});
+    saved.analysis_info = rmfield(saved.analysis_info, ...
+        {'frequency_reference','beat_frex','beat_ratios','frex_norm','frequency_support','tempo_provenance'});
+    saved.analysis_info.frex = saved.GED.frex;
+    save(fixture.core_files(filei),'-struct','saved','-v7.3')
+end
+state = execute_visualization(testCase.TestData.visualization_code,fixture.CFG);
+catalog = jsondecode(fileread(fullfile(fixture.CFG.block3.output_path, ...
+    'segment_piece','figure_catalog_segment_mean.json')));
+verifyEqual(testCase,catalog.overlays.segment_mean.component1',[30 60 40],'AbsTol',1e-12);
+verifyEqual(testCase,catalog.overlays.segment_mean.H2',mean(vertcat(state.observations.H2),1),'AbsTol',1e-12);
+verifyEqual(testCase,numel(state.observations),3);
+verifyEqual(testCase,[state.observations.npnts],[50 250 250]);
+verifyFalse(testCase,isfile(fullfile(fixture.CFG.block3.output_path,'segment_piece','figure_catalog.json')));
+selection_file = fullfile(fixture.CFG.block3.output_path,'segment_piece','figure_catalog_selection.json');
+selection = jsondecode(fileread(selection_file));
+verifyEqual(testCase,selection.catalog,'figure_catalog_segment_mean.json');
+fixture.CFG.block3.segment_mean_flag = false;
+execute_visualization(testCase.TestData.visualization_code,fixture.CFG);
+selection = jsondecode(fileread(selection_file));
+verifyEqual(testCase,selection.catalog,'figure_catalog.json');
+verifyTrue(testCase,isfile(fullfile(fixture.CFG.block3.output_path,'segment_piece','figure_catalog_segment_mean.json')));
+
 end
 
 function testBeatDisplayRejectsFullPieceAndInvalidNormalization(testCase)
@@ -205,7 +246,7 @@ xy_figure = findall(groot,'Type','figure','Tag','Orchestra_xy_norm', ...
 xy_axes = findall(xy_figure,'Type','axes');
 verifyTrue(testCase,any(contains(string(xy_axes.Title.String),'peak filter narrower than Fourier spacing')));
 catalog = jsondecode(fileread(fullfile(fixture.CFG.block3.output_path, ...
-    'segment_piece','figure_catalog.json')));
+    'segment_piece','figure_catalog_segment_mean.json')));
 verifyTrue(testCase,catalog.overlays.bandwidth_below_resolution_flag);
 verifyTrue(testCase,contains(string(catalog.settings.bandwidth_warning),'Fourier_spacing'));
 

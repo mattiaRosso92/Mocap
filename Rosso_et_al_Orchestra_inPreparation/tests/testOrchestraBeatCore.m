@@ -158,6 +158,44 @@ verifyError(testCase,@() execute_core(testCase,fixture,'beat','physical',true), 
     'Orchestra:TempoManifestMismatch');
 end
 
+function testProvisionalCandidatesRemainUnverifiedAndUseDistinctRoutes(testCase)
+fixture = make_fixture();
+cleanup = onCleanup(@() rmdir(fixture.root,'s'));
+catalog = jsondecode(fileread(fixture.tempo_file));
+for rowi = 1:numel(catalog.observations)
+    catalog.observations(rowi).status = 'needs_review';
+    catalog.observations(rowi).eligible_flag = false;
+    catalog.observations(rowi).manual_review_required_flag = true;
+    catalog.observations(rowi).tempo_bpm = NaN;
+    catalog.observations(rowi).beat_hz = NaN;
+    catalog.observations(rowi).whole_primary_bpm = 60*rowi;
+    catalog.observations(rowi).whole_analysis_status = 'estimated';
+    catalog.observations(rowi).method = 'mirtempo_spectralflux_autocor_explicit_windows_untracked';
+    catalog.observations(rowi).review_reasons = 'competing_periodicities';
+end
+catalog.observations(4).whole_primary_bpm = NaN;
+write_catalog(fixture.tempo_file,catalog);
+original_hash = sha256_file(fixture.tempo_file);
+reviewed = execute_core(testCase,fixture,'beat','physical',true);
+verifyEqual(testCase,nnz(reviewed.SEG.Status == "saved"),0);
+provisional = execute_core(testCase,fixture,'beat','physical',true,false,'provisional_whole_wav');
+verifyNotEqual(testCase,reviewed.CFG.common.results_path,provisional.CFG.common.results_path);
+verifyEqual(testCase,nnz(provisional.SEG.Status == "saved"),3);
+verifyEqual(testCase,provisional.SEG.TempoStatus(1:3),repmat("provisional_unverified",3,1));
+for rowi = 1:3
+    saved = load(provisional.SEG.CoreFile(rowi));
+    info = saved.analysis_info;
+    verifyEqual(testCase,saved.GED.frex,rowi*(1:16)'/8,'AbsTol',1e-12);
+    verifyEqual(testCase,info.normalization_status,"provisional");
+    verifyEqual(testCase,info.tempo_provenance.selected_bpm,60*rowi);
+    verifyEqual(testCase,info.tempo_provenance.observation.status,'needs_review');
+    verifyFalse(testCase,info.tempo_provenance.observation.eligible_flag);
+    verifyTrue(testCase,info.tempo_provenance.manual_review_required);
+    verifyEqual(testCase,info.tempo_provenance.audio_alignment_status,"unresolved");
+end
+verifyEqual(testCase,sha256_file(fixture.tempo_file),original_hash);
+end
+
 function fixture = make_fixture()
 fixture.root = tempname;
 fixture.data_path = fullfile(fixture.root,'data');
@@ -220,8 +258,9 @@ catalog = struct('contract_version',1,'analysis_unit','existing_wav_segment', ..
 write_catalog(fixture.tempo_file,catalog);
 end
 
-function state = execute_core(testCase,fixture,reference,calibration,run_segments,run_full)
+function state = execute_core(testCase,fixture,reference,calibration,run_segments,run_full,tempo_policy)
 if nargin < 6; run_full = false; end
+if nargin < 7; tempo_policy = 'reviewed'; end
 code = testCase.TestData.pipeline_text;
 start = strfind(code,'%% BLOCK 0 -');
 finish = strfind(code,'%% BLOCK 3 -');
@@ -234,6 +273,8 @@ code = strrep(code,'CFG.common.output_path = fullfile(path_study,''FREQNESS_Outp
     sprintf('CFG.common.output_path = ''%s'';',fixture.output_path));
 code = strrep(code,'CFG.common.tempo_file = '''';', ...
     sprintf('CFG.common.tempo_file = ''%s'';',fixture.tempo_file));
+code = strrep(code,'''reviewed'',{''reviewed'',''provisional_whole_wav''}', ...
+    sprintf('''%s'',{''reviewed'',''provisional_whole_wav''}',tempo_policy));
 code = strrep(code,'validatestring(''hz'',{''hz'',''beat''})', ...
     sprintf('validatestring(''%s'',{''hz'',''beat''})',reference));
 code = strrep(code,'''physical'',{''physical'',''legacy''}', ...

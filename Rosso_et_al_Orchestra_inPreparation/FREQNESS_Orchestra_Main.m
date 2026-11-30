@@ -42,6 +42,11 @@ CFG.common.frex = .5:.1:10;
 CFG.common.frequency_reference = validatestring('hz',{'hz','beat'});
 CFG.common.beat_ratios = (1:16)/8;
 CFG.common.tempo_file = '';
+% Provisional mode is an explicit exploratory choice, never beat acceptance.
+% It uses the first-ranked whole-WAV MIR candidate without octave adjustment;
+% beat level, tempo stability and audio/motion alignment remain unverified.
+CFG.common.tempo_policy = validatestring( ...
+    'reviewed',{'reviewed','provisional_whole_wav'});
 CFG.common.minimum_cycles = 3; % Descriptive flag; never changes the grid.
 CFG.common.ncomps = 4; % Spatial patterns/time series; all eigenvalues survive.
 CFG.common.regularisation = .01;
@@ -70,6 +75,7 @@ CFG.block3.run_flag = false;
 CFG.block3.stages = ["full_piece" "segment_piece"];
 CFG.block3.recordings = strings(0,1);
 CFG.block3.segment_labels = strings(0,1);
+CFG.block3.segment_mean_flag = true; % Equal weight per available segment/bin.
 % Component 1 only; H2 always uses the complete saved eigenspectrum.
 % Patterns use the maximum observed component-1 bin (first bin for ties).
 CFG.block3.color_first = [.85 .12 .15]; % First rehearsal / musical segment.
@@ -118,6 +124,8 @@ timing_provenance = struct( ...
 % A tempo belongs to an existing WAV segment, matched by its manifest key.
 % This does not apply the newer score sections or resolve audio/frame clocks.
 beat_reference_flag = strcmp(CFG.common.frequency_reference,'beat');
+provisional_tempo_flag = beat_reference_flag && ...
+    strcmp(CFG.common.tempo_policy,'provisional_whole_wav');
 if beat_reference_flag
     assert(~CFG.block1.run_flag,'Orchestra:BeatFullPieceUnsupported', ...
         'Beat-relative analysis is segment-only: disable CFG.block1.run_flag.');
@@ -130,7 +138,7 @@ if beat_reference_flag
     validateattributes(CFG.common.minimum_cycles,{'numeric'}, ...
         {'real','finite','scalar','positive'});
     assert(isfile(CFG.common.tempo_file),'Orchestra:TempoCatalogRequired', ...
-        'Set CFG.common.tempo_file to a reviewed tempo_catalog.json before beat-relative analysis.');
+        'Set CFG.common.tempo_file to the tempo catalog for the selected tempo_policy.');
     tempo_file_id = fopen(CFG.common.tempo_file,'rb');
     assert(tempo_file_id >= 0,'Orchestra:TempoCatalogRequired', ...
         'Cannot read the pinned tempo catalog: %s.',CFG.common.tempo_file);
@@ -161,6 +169,14 @@ if beat_reference_flag
             'source_csv','manifest_sha256','eligible_flag','status'};
         assert(isstruct(tempo_rows) && all(isfield(tempo_rows,required_row_fields)), ...
             'Orchestra:InvalidTempoCatalog','Tempo observation fields are incomplete.');
+        if provisional_tempo_flag
+            assert(all(isfield(tempo_rows,{'whole_primary_bpm','whole_analysis_status', ...
+                'method','review_reasons','manual_review_required_flag'})) && ...
+                all(strcmp({tempo_rows.method}, ...
+                'mirtempo_spectralflux_autocor_explicit_windows_untracked')), ...
+                'Orchestra:InvalidProvisionalTempo', ...
+                'Provisional normalization requires original untracked MIR candidate rows.');
+        end
         tempo_indices = [tempo_rows.segment_index]';
         validateattributes(tempo_indices,{'numeric'}, ...
             {'real','finite','vector','integer','positive','numel',numel(tempo_rows)});
@@ -221,6 +237,11 @@ if beat_reference_flag
     core_settings.beat_ratios = CFG.common.beat_ratios(:);
     core_settings.tempo_catalog_sha256 = tempo_catalog_sha256;
     core_settings.minimum_cycles = CFG.common.minimum_cycles;
+    if provisional_tempo_flag
+        core_settings.tempo_policy = "provisional_whole_wav";
+        core_settings.normalization_status = "provisional";
+        core_settings.tempo_selection = "strongest_whole_WAV_MIR_candidate_no_octave_adjustment";
+    end
 end
 signature_engine = java.security.MessageDigest.getInstance('SHA-256');
 signature_engine.update(uint8(jsonencode(core_settings)));
@@ -235,6 +256,7 @@ if beat_reference_flag
     analysis_tag = sprintf('fs%g_beat%g-%g_n%d_%s',CFG.common.srate, ...
         CFG.common.beat_ratios(1),CFG.common.beat_ratios(end), ...
         numel(CFG.common.beat_ratios),settings_signature(1:12));
+    if provisional_tempo_flag; analysis_tag = [analysis_tag '_provisional']; end
 end
 CFG.common.results_path = fullfile(CFG.common.output_path, ...
     filter_output_tag,analysis_tag);
@@ -528,19 +550,39 @@ if CFG.block2.run_flag
                     isnumeric(this_tempo.tempo_bpm) && isreal(this_tempo.tempo_bpm) && ...
                     isscalar(this_tempo.tempo_bpm) && isfinite(this_tempo.tempo_bpm) && ...
                     this_tempo.tempo_bpm > 0;
+                if provisional_tempo_flag
+                    % Keep raw candidates, accepted BPM/Hz and eligibility
+                    % untouched. This local permission is exploratory only.
+                    eligible_tempo = strcmp(this_tempo.status,'needs_review') && ...
+                        isequal(this_tempo.eligible_flag,false) && ...
+                        isequal(this_tempo.manual_review_required_flag,true) && ...
+                        strcmp(this_tempo.whole_analysis_status,'estimated') && ...
+                        isnumeric(this_tempo.whole_primary_bpm) && ...
+                        isreal(this_tempo.whole_primary_bpm) && ...
+                        isscalar(this_tempo.whole_primary_bpm) && ...
+                        isfinite(this_tempo.whole_primary_bpm) && this_tempo.whole_primary_bpm > 0;
+                end
                 if ~eligible_tempo
                     SEG.TempoReviewReason(segi) = "Tempo is not accepted, eligible, finite and positive.";
+                    if provisional_tempo_flag
+                        SEG.TempoReviewReason(segi) = "No finite positive whole-WAV MIR candidate in an unreviewed source row.";
+                    end
                     continue
                 end
                 assert(isscalar(string(this_tempo.source_csv)) && ...
                     string(this_tempo.source_csv) == string(source_file) && ...
                     strcmpi(manifest_sha256,this_tempo.manifest_sha256), ...
                     'Orchestra:TempoManifestMismatch', ...
-                    ['Accepted tempo must refer to this motion CSV and the unchanged ' ...
+                    ['Selected tempo must refer to this motion CSV and the unchanged ' ...
                      'segment manifest: %s. Regenerate the tempo catalog after mapping changes.'], ...
                     manifest_file);
                 beat_frex = this_tempo.beat_hz;
-                if abs(this_tempo.tempo_bpm/60-beat_frex) > 1e-10*max(1,beat_frex)
+                if provisional_tempo_flag
+                    beat_frex = this_tempo.whole_primary_bpm/60;
+                    SEG.TempoStatus(segi) = "provisional_unverified";
+                    SEG.TempoReviewReason(segi) = ...
+                        "PROVISIONAL: first-ranked whole-WAV candidate; beat level, stability and audio/motion alignment need verification.";
+                elseif abs(this_tempo.tempo_bpm/60-beat_frex) > 1e-10*max(1,beat_frex)
                     SEG.TempoReviewReason(segi) = "Accepted BPM and beat-Hz values disagree.";
                     continue
                 end
@@ -582,7 +624,8 @@ if CFG.block2.run_flag
                     'Orchestra:TempoAudioMismatch', ...
                     'Tempo duration does not match the WAV sample count: %s.',audio_file);
                 SEG.BeatHz(segi) = beat_frex;
-                if continuous_context_flag && CFG.common.audio_alignment_status ~= "verified"
+                if continuous_context_flag && CFG.common.audio_alignment_status ~= "verified" && ...
+                        ~provisional_tempo_flag
                     SEG.TempoReviewReason(segi) = ...
                         "Accepted tempo does not verify WAV-to-motion alignment; continuous beat analysis remains pending.";
                     continue
@@ -772,6 +815,15 @@ if CFG.block2.run_flag
                     'manifest_audio_duration_s',manifest_audio_duration_s, ...
                     'wav_minus_manifest_duration_s',wav_duration_s-manifest_audio_duration_s, ...
                     'audio_alignment_status',CFG.common.audio_alignment_status);
+                if provisional_tempo_flag
+                    analysis_info.normalization_status = "provisional";
+                    analysis_info.tempo_provenance.normalization_status = "provisional";
+                    analysis_info.tempo_provenance.tempo_policy = "provisional_whole_wav";
+                    analysis_info.tempo_provenance.selection_rule = ...
+                        "strongest_whole_WAV_MIR_candidate_no_octave_adjustment";
+                    analysis_info.tempo_provenance.selected_bpm = 60*beat_frex;
+                    analysis_info.tempo_provenance.manual_review_required = true;
+                end
             end
             if continuous_context_flag
                 analysis_info.contract_version = 4;
@@ -974,6 +1026,11 @@ if CFG.block3.run_flag
         visual_settings.frequency_axis = "physical_frequency_divided_by_segment_beat";
         visual_settings.cycle_count_warning = "bins_below_saved_minimum_motion_cycles";
         visual_settings.bandwidth_warning = "filter_FWHM_below_segment_Fourier_spacing";
+        if isfield(CFG.common,'tempo_policy') && ...
+                strcmp(CFG.common.tempo_policy,'provisional_whole_wav')
+            visual_settings.normalization_status = "provisional";
+            visual_settings.tempo_policy = "provisional_whole_wav";
+        end
     end
     original_visibility = get(groot,'DefaultFigureVisible');
     set(groot,'DefaultFigureVisible',CFG.block3.figure_visibility)
@@ -1059,6 +1116,12 @@ if CFG.block3.run_flag
                         'frequency_support','tempo_provenance'};
                     assert(all(isfield(info,required_beat_fields)), ...
                         'Orchestra:MissingBeatProvenance','Beat core lacks normalization provenance: %s.',core_files(filei));
+                    expected_provisional = isfield(visual_settings,'normalization_status') && ...
+                        visual_settings.normalization_status == "provisional";
+                    actual_provisional = isfield(info,'normalization_status') && ...
+                        info.normalization_status == "provisional";
+                    assert(expected_provisional == actual_provisional, ...
+                        'Orchestra:TempoStatusMismatch','Reviewed and provisional beat cores require separate display routes.');
                     validateattributes(info.beat_frex,{'numeric'},{'real','finite','scalar','positive'});
                     this_frex_norm = reshape(info.frex_norm,1,[]);
                     this_plot_frex = reshape(info.beat_ratios,1,[]);
@@ -1452,6 +1515,9 @@ if CFG.block3.run_flag
                     observations{selected_count}.insufficient_cycles = this_insufficient_cycles;
                     observations{selected_count}.bandwidth_below_resolution = this_bandwidth_below_resolution;
                     observations{selected_count}.tempo_provenance = info.tempo_provenance;
+                    if isfield(info,'normalization_status')
+                        observations{selected_count}.normalization_status = info.normalization_status;
+                    end
                 end
                 if continuous_display_flag
                     observations{selected_count}.filter_context = stage_filter_context;
@@ -1484,7 +1550,10 @@ if CFG.block3.run_flag
             end
 
             % One overlay per piece for full recordings; one per recording
-            % for musical segments. These are individual curves, never means.
+            % for musical segments. Keep individual curves; optionally add
+            % their equally weighted mean on the shared Hz or beat-ratio grid.
+            segment_mean_flag = this_stage == "segment_piece" && ...
+                (~isfield(CFG.block3,'segment_mean_flag') || CFG.block3.segment_mean_flag);
             if this_stage == "full_piece"
                 group_keys = string({observations.piece});
             else
@@ -1541,11 +1610,28 @@ if CFG.block3.run_flag
                     end
                 end
                 path_overlay = fullfile(path_visual,this_stage,relative_folder,'overlays');
+                if segment_mean_flag
+                    path_overlay = fullfile(path_visual,this_stage,relative_folder,'overlays_segment_mean');
+                end
                 overlay_files = fullfile(path_overlay,["landscape_component1.png";"landscape_H2.png"]);
                 overlay_file = fullfile(path_overlay,'landscape_data.mat');
                 overlay_info = struct('settings',visual_settings,'observations',this_observations, ...
                     'colors',colors,'labels',labels,'styles',styles,'font_sizes',[24 24 28]);
                 if support_display_flag; overlay_info.font_sizes(3) = 18; end
+                if segment_mean_flag
+                    mean_frex = this_observations(1).frex;
+                    if display_frequency_reference == "beat"; mean_frex = this_observations(1).plot_frex; end
+                    % [segments x frequencies]. H2 is averaged AFTER its
+                    % per-segment calculation, not from a pooled eigenspectrum.
+                    segment_component1 = vertcat(this_observations.component1);
+                    segment_H2 = vertcat(this_observations.H2);
+                    segment_mean = struct('version',1,'weighting',"equal_available_segments", ...
+                        'nsegments',ncurves,'segment_indices',[this_observations.segment_index], ...
+                        'frex',mean_frex,'frequency_reference',display_frequency_reference, ...
+                        'component1',mean(segment_component1,1),'H2',mean(segment_H2,1), ...
+                        'color',[0 0 0],'line_width',4,'missing_policy',"unavailable_segments_not_imputed");
+                    overlay_info.segment_mean = segment_mean;
+                end
                 reuse_overlay = false;
                 if CFG.block3.save_flag && isfile(overlay_file) && ~CFG.block3.overwrite_flag
                     saved_overlay = load(overlay_file,'overlay_info');
@@ -1584,6 +1670,13 @@ if CFG.block3.run_flag
                                     'Color',colors(curvei,:),'LineWidth',1.2,'HandleVisibility','off');
                             end
                         end
+                        if segment_mean_flag
+                            mean_values = segment_mean.component1;
+                            if measurei == 2; mean_values = segment_mean.H2; end
+                            plot(ax,segment_mean.frex,mean_values,'Color',segment_mean.color, ...
+                                'LineWidth',segment_mean.line_width,'Tag','segment_mean', ...
+                                'DisplayName',sprintf('Mean (n=%d; equal weight)',ncurves));
+                        end
                         % Plot native analyzed bins without smoothing/interpolation.
                         xlim(ax,[curve_frex(1) curve_frex(end)])
                         if measurei == 1
@@ -1601,6 +1694,10 @@ if CFG.block3.run_flag
                             xlabel(ax,sprintf('Nominal frequency (Hz; assumed sampling rate %g Hz)',this_observations(1).srate))
                         end
                         title_lines = {char(group_title);char(measure_title)};
+                        if isfield(visual_settings,'normalization_status') && ...
+                                visual_settings.normalization_status == "provisional"
+                            title_lines{end+1} = 'PROVISIONAL beat normalization: tempo and audio/motion alignment unverified';
+                        end
                         if support_display_flag && ...
                                 any(arrayfun(@(x) any(x.insufficient_cycles),this_observations))
                             if numel(unique(support_thresholds)) == 1
@@ -1633,6 +1730,7 @@ if CFG.block3.run_flag
                     'recording',"",'title',group_title,'ncurves',ncurves,'labels',labels, ...
                     'colors',colors,'figure_files',overlay_files);
                 if this_stage == "segment_piece"; overlays{groupi}.recording = this_observations(1).recording; end
+                if segment_mean_flag; overlays{groupi}.segment_mean = segment_mean; end
                 if display_frequency_reference == "beat"
                     overlays{groupi}.frequency_reference = "beat";
                 end
@@ -1658,10 +1756,25 @@ if CFG.block3.run_flag
                     end
                 end
                 catalog_file = fullfile(path_visual,this_stage,'figure_catalog.json');
+                if segment_mean_flag
+                    catalog.segment_mean_policy = "equal_available_segments";
+                    catalog_file = fullfile(path_visual,this_stage,'figure_catalog_segment_mean.json');
+                end
                 file_id = fopen(catalog_file,'w');
                 assert(file_id >= 0,'Cannot write %s.',catalog_file);
                 fprintf(file_id,'%s',jsonencode(catalog));
                 fclose(file_id);
+                if this_stage == "segment_piece"
+                    % Select this export explicitly when switching means on/off;
+                    % retain both catalogs without relying on modification times.
+                    [~,catalog_name,catalog_extension] = fileparts(catalog_file);
+                    selection_file = fullfile(path_visual,this_stage,'figure_catalog_selection.json');
+                    file_id = fopen(selection_file,'w');
+                    assert(file_id >= 0,'Cannot write %s.',selection_file);
+                    fprintf(file_id,'%s',jsonencode(struct('catalog', ...
+                        string(catalog_name)+string(catalog_extension))));
+                    fclose(file_id);
+                end
             end
         end
     catch exception
