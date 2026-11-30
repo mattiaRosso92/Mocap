@@ -137,8 +137,9 @@ function testCatalogRecordsNoiseWithoutChangingMusicianLayout(testCase)
 fixture = make_fixture();
 cleanup = onCleanup(@() rmdir(fixture.root,'s'));
 state = execute_pipeline(testCase,fixture,true,"continuous_recording","physical",false,true);
-catalog = jsondecode(fileread(fullfile(state.CFG.block3.segment_output_path, ...
-    'segment_piece','figure_catalog_segment_mean.json')));
+catalog_path = fullfile(state.CFG.block3.segment_output_path,'segment_piece');
+selection = jsondecode(fileread(fullfile(catalog_path,'figure_catalog_selection.json')));
+catalog = jsondecode(fileread(fullfile(catalog_path,selection.catalog)));
 verifyEqual(testCase,string(catalog.settings.marker_noise_policy),"independent_white_noise");
 verifyEqual(testCase,[catalog.observations.replaced_marker_count],[1 0]);
 verifyTrue(testCase,catalog.overlays.marker_noise_flag);

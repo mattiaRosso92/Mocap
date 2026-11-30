@@ -191,6 +191,65 @@ verifyTrue(testCase,isfile(fullfile(fixture.CFG.block3.output_path,'segment_piec
 
 end
 
+function testSessionComparisonsUseRecordingMeansAndSeparatePalette(testCase)
+for reference = ["hz" "beat"]
+    fixture = make_beat_fixture();
+    figures_before = findall(groot,'Type','figure');
+    cleanup = onCleanup(@() remove_fixture(fixture.root,figures_before));
+    fixture.CFG.common.frequency_reference = reference;
+    fixture.CFG.block3.session_mean_flag = true;
+    fixture.CFG.block3.color_segment_first = [.05 .40 .28];
+    fixture.CFG.block3.color_segment_last = [.86 .66 .12];
+    fixture.CFG.block3.close_figures_flag = true;
+    recordings = ["carmenD2-full-R1" "carmenD10-full-R1" "carmenfullconcert-1" "carmenfullconcert-2"];
+    templates = arrayfun(@(x) load(x),fixture.core_files,'UniformOutput',false);
+    for sessioni = 1:4
+        for segi = 1:3
+            if sessioni == 2 && segi == 1; continue; end % Unequal coverage, not imputed.
+            saved = templates{segi};
+            saved.analysis_info.recording = recordings(sessioni);
+            leading = [20 40 30]+3*segi+2*sessioni;
+            saved.GED.evals = [leading;repmat((100-leading)/8,8,1)];
+            if reference == "hz"
+                saved.GED.frex = [.5 1 2];
+                saved.GED = rmfield(saved.GED,{'frex_norm','beat_frex'});
+                saved.analysis_info = rmfield(saved.analysis_info, ...
+                    {'frequency_reference','beat_frex','beat_ratios','frex_norm','frequency_support','tempo_provenance'});
+                saved.analysis_info.frex = saved.GED.frex;
+            end
+            path_core = fullfile(fixture.CFG.block2.output_path,'carmen',recordings(sessioni));
+            if ~isfolder(path_core); mkdir(path_core); end
+            save(fullfile(path_core,sprintf('GED_%02d.mat',segi)),'-struct','saved','-v7.3')
+        end
+    end
+    execute_visualization(testCase.TestData.visualization_code,fixture.CFG);
+    path_catalog = fullfile(fixture.CFG.block3.output_path,'segment_piece');
+    selection = jsondecode(fileread(fullfile(path_catalog,'figure_catalog_selection.json')));
+    verifyEqual(testCase,selection.catalog,'figure_catalog_session_means.json');
+    catalog = jsondecode(fileread(fullfile(path_catalog,selection.catalog)));
+    comparison = catalog.session_overlays;
+    verifyEqual(testCase,comparison.ncurves,4);
+    verifyEqual(testCase,string({comparison.session_means.recording}),recordings);
+    verifyEqual(testCase,[comparison.session_means.nsegments],[3 2 3 3]);
+    verifyEqual(testCase,string(comparison.styles),["-";"-";"-";"--"]);
+    verifyEqual(testCase,comparison.colors,[fixture.CFG.block3.color_first; ...
+        fixture.CFG.block3.color_last;repmat(fixture.CFG.block3.color_concert,2,1)]);
+    for sessioni = 1:4
+        mean_record = comparison.session_means(sessioni);
+        expected = catalog.overlays(sessioni).segment_mean;
+        verifyEqual(testCase,mean_record.component1,expected.component1);
+        verifyEqual(testCase,mean_record.H2,expected.H2);
+        verifyEqual(testCase,mean_record.frex,expected.frex);
+        verifyEqual(testCase,mean_record.segment_indices,expected.segment_indices);
+        verifyEqual(testCase,catalog.overlays(sessioni).colors(end,:),fixture.CFG.block3.color_segment_last);
+    end
+    verifyEqual(testCase,catalog.overlays(1).colors(1,:),fixture.CFG.block3.color_segment_first);
+    verifyEqual(testCase,comparison.session_means(2).component1',[31.5 51.5 41.5],'AbsTol',1e-12);
+    verifyTrue(testCase,all(isfile(string(comparison.figure_files))));
+    clear cleanup
+end
+end
+
 function testBeatDisplayRejectsFullPieceAndInvalidNormalization(testCase)
 fixture = make_beat_fixture();
 figures_before = findall(groot,'Type','figure');

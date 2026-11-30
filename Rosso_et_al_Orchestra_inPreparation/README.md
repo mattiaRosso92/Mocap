@@ -399,12 +399,34 @@ Bins flagged for limited cycles or bandwidth remain included in the mean.
 A sharper normalized mean is an exploratory observation, not validation of
 the chosen beat estimates or evidence by itself for the plasticity hypothesis.
 
-Mean overlays and numerical arrays are saved in `overlays_segment_mean` and
-`figure_catalog_segment_mean.json`. Existing individual spatial exports,
-Hz cores, and earlier overlay files are preserved. The report builder follows `figure_catalog_selection.json` from the latest
-segment export, so disabling means cannot silently select an earlier mean
-catalog. For exports without this selection file, it prefers the mean catalog
-when available. It checks the arithmetic against the saved individual curves. Full-piece session overlays are unchanged.
+`CFG.block3.session_mean_flag=true` (default; requires `segment_mean_flag=true`)
+also compares these exact means across sessions, with one component-1 plot and
+one H2 plot per piece. Each curve represents a single recording: D1/R1 and
+D1/R2 remain separate, as do Concert 1 and Concert 2. Sessions follow the same
+temporal order and red-to-light-blue rehearsal / purple concert palette as
+full pieces; Concert 2 is dashed. Counts in the legend describe the available
+segments, not an identical matched set across recordings. In particular,
+Giant D2/R2 lacks its Start segment. H2 is the mean of individual entropies,
+not the entropy of pooled eigenvalues. Support markers on means indicate that
+at least one contributing segment is flagged; those bins are still included.
+
+The Segments explorer opens on **Session averages**. **Individual segments**
+retains every curve and its black mean, using a separate green-to-gold palette
+in score order. The recording filter narrows session comparisons to the
+matching piece while retaining all sessions in that piece, like Full pieces.
+Both views support physical/legacy, continuous/cropped, and Hz/beat choices.
+
+New exports use `overlays_session_means`, `overlays_segment_mean_green_gold`
+and `figure_catalog_session_means.json`. Disabling session comparisons retains
+the historical `overlays_segment_mean` / `figure_catalog_segment_mean.json`
+route. Existing spatial exports, numerical cores, and earlier overlay files
+are preserved. The report builder follows `figure_catalog_selection.json`
+from the latest segment export; this small pointer selects the current catalog
+without deleting earlier variants. To disable all means, turn off both flags.
+The builder checks each recording mean against its individual curves and each
+session comparison against those same recording means. Full-piece overlays
+are unchanged. Regenerating Block 3 and the report is sufficient; no core
+re-estimation is needed for this display change.
 
 ## Continuous filtering with section-specific covariances
 
@@ -636,18 +658,20 @@ not-playing exclusions await the required activity mapping.
 | 6 — Annotation-based weighting/masking of non-playing musicians | **Tiny-noise replacement implemented and audited in the existing estimator and Block 2; production mapping pending** | Full dimensionality and continuous filtering are retained. Production assignment awaits score-section-to-movement mapping and unresolved score-part identities. Partial activity is not weighted; the existing gallery still uses measured trajectories. |
 | 3+6 — Section/tempo/weighting integration | Deferred | Map existing WAV and motion segments to Peter's score sections so tempo normalization and playing-status weights refer to the same intervals. |
 
-The provisional production run completed **1,404 new segment cores**: 351
+The November 29 provisional production run completed **1,404 new segment cores**: 351
 segments under both calibrations and both filtering contexts. The explorer
-now includes **9,038 original MATLAB figures** and **216 component-1/H2
+now includes **9,118 original MATLAB figures** and **216 component-1/H2
 segment-overlay pairs with equal-weight means**, covering the Hz and
-provisional beat references. Full pieces retain their Hz session overlays.
+provisional beat references, plus **40 session-comparison pairs** (five pieces
+under eight configurations). Individual segments use green-to-gold; comparisons
+use the full-piece session colors. Full pieces retain their Hz session overlays.
 The current report is
-`FREQNESS_Output/_Run_2026-11-29_provisional_beat_mean/report/index.html`.
+`FREQNESS_Output/_Run_2026-11-30_session_means/report/index.html`.
 Opening segments defaults to physical filters, continuous context and
-provisional normalization. Returning from Full pieces restores the normalized
+provisional normalization, with **Session averages** selected. Returning from Full pieces restores the normalized
 segment default; an explicit Hz selection remains available within segments.
 
-Validation passed: 48 MATLAB study tests, 17 Python tests (10 gallery and
+Validation of the November 29 core run passed: 48 MATLAB study tests, 17 Python tests (10 gallery and
 seven listening-packet tests), four real-data smoke configurations, and a
 targeted MATLAB check that switching segment means off selects the standard
 catalog without deleting either export. The production audit checked all
@@ -659,7 +683,20 @@ sample of every projection tensor. All 13,798 protected earlier outputs kept
 their sizes and modification times; all 278 toolbox source hashes were
 unchanged. Browser navigation, default references, provisional banners,
 labelled matrices, XY views and image enlargement passed. Audit JSONs and
-logs are in the same ignored run directory.
+logs remain in `FREQNESS_Output/_Run_2026-11-29_provisional_beat_mean`.
+
+The November 30 session-display update passed **55 MATLAB study tests** and
+**19 Python tests** (12 gallery and seven listening-packet tests). The new
+synthetic check covers Hz and beat grids, unequal segment coverage, numeric
+session ordering and separate concert line styles. The production audit
+verified all 216 recording means, 40 comparison pairs, and unchanged numerical
+metadata for all 2,808 segment observations. Session colors and order agree
+exactly with Full pieces. Browser checks passed across all eight configurations,
+both landscape views, three spatial displays, enlargement, piece/recording
+filters and normalized navigation defaults. All 30,887 earlier output files retained their sizes
+and modification times; eight catalog-selection pointers were newly added.
+No numerical cores or toolbox functions changed in this display update.
+Validation artifacts are in `FREQNESS_Output/_Run_2026-11-30_session_means`.
 
 Normalized support diagnostics remain descriptive, with no bins omitted:
 

@@ -315,5 +315,50 @@ class ReportTest(unittest.TestCase):
                 report.build_report(path, root / 'report')
 
 
+    def test_session_comparisons_validate_means_and_default_navigation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = self.make_catalog(root, 'physical')
+            stage = path / 'segment_piece'
+            catalog = json.loads((stage / 'figure_catalog.json').read_text())
+            observations, overlays, means = [], [], []
+            for i, recording in enumerate(['carmenD2-full-R1', 'carmenfullconcert-1']):
+                observation = copy.deepcopy(catalog['observations'])
+                observation.update(recording=recording, frex=[1, 2], component1=[10+i, 30+i], H2=[1+i, 3+i])
+                observations.append(observation)
+                mean = dict(weighting='equal_available_segments', nsegments=1, segment_indices=[1],
+                    frequency_reference='hz', frex=[1, 2], component1=observation['component1'],
+                    H2=observation['H2'], missing_policy='unavailable_segments_not_imputed')
+                overlays.append({**copy.deepcopy(catalog['overlays']), 'recording': recording, 'segment_mean': mean})
+                means.append({**copy.deepcopy(mean), 'recording': recording})
+            comparison = {**copy.deepcopy(catalog['overlays']), 'recording': '', 'ncurves': 2,
+                'labels': ['D2 / R1 | mean of 1 segments', 'Concert 1 | mean of 1 segments'], 'session_means': means}
+            catalog.update(observations=observations, overlays=overlays, session_overlays=[comparison],
+                           segment_palette=[[.05, .4, .28], [.86, .66, .12]])
+            file = stage / 'figure_catalog_session_means.json'
+            file.write_text(json.dumps(catalog))
+            (stage / 'figure_catalog_selection.json').write_text(json.dumps({'catalog': file.name}))
+            result = report.build_report(path, root / 'report')
+            self.assertEqual(result['datasets']['physical:hz']['segment_piece']['session_overlay_pairs'], 1)
+            page = (root / 'report' / 'segments.html').read_text()
+            self.assertIn('id="landscape-view"', page)
+            self.assertIn("params.get('landscapes')==='segments'?'segments':'sessions'", page)
+            self.assertIn('id="segment-legend"', page)
+            self.assertIn('--segment-first:rgb(13,102,71)', page)
+            for change in ['value', 'coverage', 'order', 'piece']:
+                invalid = copy.deepcopy(catalog)
+                if change == 'value':
+                    invalid['session_overlays'][0]['session_means'][0]['component1'][0] += 1
+                elif change == 'coverage':
+                    invalid['session_overlays'][0]['session_means'].pop()
+                elif change == 'order':
+                    invalid['session_overlays'][0]['session_means'].reverse()
+                else:
+                    invalid['session_overlays'] = []
+                file.write_text(json.dumps(invalid))
+                with self.subTest(change=change), self.assertRaisesRegex(ValueError, '[Ss]ession'):
+                    report.build_report(path, root / 'invalid')
+
+
 if __name__ == '__main__':
     unittest.main()

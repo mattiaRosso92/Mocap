@@ -82,11 +82,14 @@ CFG.block3.stages = ["full_piece" "segment_piece"];
 CFG.block3.recordings = strings(0,1);
 CFG.block3.segment_labels = strings(0,1);
 CFG.block3.segment_mean_flag = true; % Equal weight per available segment/bin.
+CFG.block3.session_mean_flag = true; % Compare those means across recordings.
 % Component 1 only; H2 always uses the complete saved eigenspectrum.
 % Patterns use the maximum observed component-1 bin (first bin for ties).
-CFG.block3.color_first = [.85 .12 .15]; % First rehearsal / musical segment.
-CFG.block3.color_last = [.35 .75 .94];  % Last rehearsal / musical segment.
+CFG.block3.color_first = [.85 .12 .15]; % First rehearsal.
+CFG.block3.color_last = [.35 .75 .94];  % Last rehearsal.
 CFG.block3.color_concert = [.50 .22 .70]; % Concerts follow all rehearsals.
+CFG.block3.color_segment_first = [.05 .40 .28]; % Separate score-order palette.
+CFG.block3.color_segment_last = [.86 .66 .12];
 CFG.block3.plot_matrix_flag = true;
 % Provisional identities copied from the labelled Carmen demo in
 % CoE_2026_Hackaton/data/64track-deeplabcut-carmen.csv. The user authorised
@@ -1722,6 +1725,15 @@ if CFG.block3.run_flag
             % their equally weighted mean on the shared Hz or beat-ratio grid.
             segment_mean_flag = this_stage == "segment_piece" && ...
                 (~isfield(CFG.block3,'segment_mean_flag') || CFG.block3.segment_mean_flag);
+            session_mean_flag = this_stage == "segment_piece" && ...
+                isfield(CFG.block3,'session_mean_flag') && CFG.block3.session_mean_flag;
+            if session_mean_flag
+                assert(segment_mean_flag,'Orchestra:MissingSegmentMeans', ...
+                    'Session comparisons require CFG.block3.segment_mean_flag=true.');
+                segment_palette = [CFG.block3.color_segment_first;CFG.block3.color_segment_last];
+                validateattributes(segment_palette,{'numeric'}, ...
+                    {'real','finite','size',[2 3],'>=',0,'<=',1});
+            end
             if this_stage == "full_piece"
                 group_keys = string({observations.piece});
             else
@@ -1754,6 +1766,9 @@ if CFG.block3.run_flag
                     progression = ([this_observations.segment_index]'-1)/ ...
                         max(1,max([this_observations.segment_index])-1);
                     colors = (1-progression)*CFG.block3.color_first + progression*CFG.block3.color_last;
+                    if session_mean_flag
+                        colors = (1-progression)*segment_palette(1,:) + progression*segment_palette(2,:);
+                    end
                     labels(:) = compose('%02d | %s',[this_observations.segment_index]', ...
                         string({this_observations.segment_label})');
                     group_title = this_observations(1).piece+" | "+ ...
@@ -1787,6 +1802,9 @@ if CFG.block3.run_flag
                 path_overlay = fullfile(path_visual,this_stage,relative_folder,'overlays');
                 if segment_mean_flag
                     path_overlay = fullfile(path_visual,this_stage,relative_folder,'overlays_segment_mean');
+                end
+                if session_mean_flag
+                    path_overlay = fullfile(path_visual,this_stage,relative_folder,'overlays_segment_mean_green_gold');
                 end
                 overlay_files = fullfile(path_overlay,["landscape_component1.png";"landscape_H2.png"]);
                 overlay_file = fullfile(path_overlay,'landscape_data.mat');
@@ -1921,6 +1939,124 @@ if CFG.block3.run_flag
                 end
                 if continuous_display_flag; overlays{groupi}.filter_context = stage_filter_context; end
             end
+            % Compare one segment mean per recording, retaining rehearsals
+            % within each day and separate concerts. Reuse the exact means
+            % above: no pooling of eigenvalues, duration weighting or regridding.
+            session_overlays = cell(0,1);
+            if session_mean_flag
+                piece_names = unique(string({observations.piece}),'stable');
+                session_overlays = cell(numel(piece_names),1);
+                for piecei = 1:numel(piece_names)
+                    idx_overlays = find(cellfun(@(x) x.piece == piece_names(piecei),overlays));
+                    ncurves = numel(idx_overlays);
+                    session_means = cell(ncurves,1);
+                    for sessioni = 1:ncurves
+                        this_overlay = overlays{idx_overlays(sessioni)};
+                        mask_recording = string({observations.recording}) == this_overlay.recording & ...
+                            string({observations.piece}) == piece_names(piecei);
+                        this_observations = observations(mask_recording);
+                        this_mean = this_overlay.segment_mean;
+                        this_mean.recording = this_overlay.recording;
+                        this_mean.recording_label = this_observations(1).recording_label;
+                        this_mean.concert_flag = this_observations(1).concert_flag;
+                        this_mean.insufficient_cycles = false(size(this_mean.frex));
+                        this_mean.bandwidth_below_resolution = false(size(this_mean.frex));
+                        if support_display_flag
+                            this_mean.insufficient_cycles = any(vertcat(this_observations.insufficient_cycles),1);
+                            this_mean.bandwidth_below_resolution = any(vertcat(this_observations.bandwidth_below_resolution),1);
+                        end
+                        session_means{sessioni} = this_mean;
+                    end
+                    session_means = vertcat(session_means{:});
+                    assert(all(arrayfun(@(x) isequal(x.frex,session_means(1).frex),session_means)), ...
+                        'Orchestra:IncompatibleSessionGrid','Session means must share the native analysis grid.');
+                    colors = zeros(ncurves,3);
+                    styles = repmat("-",ncurves,1);
+                    idx_rehearsal = find(~[session_means.concert_flag]);
+                    progression = linspace(0,1,max(2,numel(idx_rehearsal)))';
+                    if isscalar(idx_rehearsal); progression = 0; end
+                    colors(idx_rehearsal,:) = (1-progression(1:numel(idx_rehearsal)))*CFG.block3.color_first + ...
+                        progression(1:numel(idx_rehearsal))*CFG.block3.color_last;
+                    idx_concert = find([session_means.concert_flag]);
+                    colors(idx_concert,:) = repmat(CFG.block3.color_concert,numel(idx_concert),1);
+                    if numel(idx_concert) > 1; styles(idx_concert(2:2:end)) = "--"; end
+                    labels = string({session_means.recording_label})' + ...
+                        compose(' | mean of %d segments',[session_means.nsegments]');
+                    group_title = piece_names(piecei)+" | segment means across sessions";
+                    path_overlay = fullfile(path_visual,this_stage,piece_names(piecei),'overlays_session_means');
+                    overlay_files = fullfile(path_overlay,["landscape_component1.png";"landscape_H2.png"]);
+                    overlay_file = fullfile(path_overlay,'landscape_data.mat');
+                    overlay_info = struct('settings',visual_settings,'session_means',session_means, ...
+                        'colors',colors,'labels',labels,'styles',styles,'font_sizes',[24 24 18]);
+                    reuse_overlay = false;
+                    if CFG.block3.save_flag && isfile(overlay_file) && ~CFG.block3.overwrite_flag
+                        saved_overlay = load(overlay_file,'overlay_info');
+                        assert(isequaln(saved_overlay.overlay_info,overlay_info), ...
+                            'Orchestra:IncompatibleVisualization','Session comparison settings differ: %s.',overlay_file);
+                        reuse_overlay = all(isfile(overlay_files));
+                    elseif CFG.block3.save_flag && ~CFG.block3.overwrite_flag && any(isfile(overlay_files))
+                        error('Orchestra:UnidentifiedFigures','Session comparison lacks provenance: %s.',path_overlay);
+                    end
+                    if ~reuse_overlay
+                        if CFG.block3.save_flag && ~isfolder(path_overlay); mkdir(path_overlay); end
+                        for measurei = 1:2
+                            this_figure = figure('Color','w','Position',[50 50 1250 700]);
+                            ax = axes('Parent',this_figure); hold(ax,'on')
+                            for sessioni = 1:ncurves
+                                this_values = session_means(sessioni).component1;
+                                if measurei == 2; this_values = session_means(sessioni).H2; end
+                                plot(ax,session_means(sessioni).frex,this_values,'Color',colors(sessioni,:), ...
+                                    'LineStyle',styles(sessioni),'LineWidth',2.5,'DisplayName',labels(sessioni));
+                                if support_display_flag
+                                    for warningi = 1:2
+                                        mask_warning = session_means(sessioni).insufficient_cycles;
+                                        warning_marker = 'x';
+                                        if warningi == 2
+                                            mask_warning = session_means(sessioni).bandwidth_below_resolution;
+                                            warning_marker = '^';
+                                        end
+                                        plot(ax,session_means(sessioni).frex(mask_warning),this_values(mask_warning), ...
+                                            'LineStyle','none','Marker',warning_marker,'MarkerSize',7, ...
+                                            'Color',colors(sessioni,:),'HandleVisibility','off');
+                                    end
+                                end
+                            end
+                            xlim(ax,[session_means(1).frex(1) session_means(1).frex(end)])
+                            if measurei == 1
+                                ylabel(ax,'Mean component 1 (% of complete eigenvalue sum)'); ylim(ax,[0 100])
+                            else
+                                ylabel(ax,'Mean segment H2 entropy (nats)'); ylim(ax,[0 log(3*max([observations.ntracks]))])
+                            end
+                            xlabel(ax,'Frequency (Hz)')
+                            if display_frequency_reference == "beat"
+                                xlabel(ax,'Frequency / segment beat frequency (dimensionless)')
+                            elseif ~all([observations.srate_confirmed])
+                                xlabel(ax,'Nominal frequency (Hz; sampling rate unconfirmed)')
+                            end
+                            title_lines = {char(group_title);'Equal weight per available segment; missing segments not imputed'};
+                            if isfield(visual_settings,'normalization_status') && visual_settings.normalization_status == "provisional"
+                                title_lines{end+1} = 'PROVISIONAL: tempo and audio/motion alignment unverified';
+                            end
+                            if support_display_flag
+                                title_lines{end+1} = 'x / triangles: at least one contributing segment has limited cycles / bandwidth';
+                            end
+                            if marker_noise_display_flag; title_lines{end+1} = 'Inactive markers replaced with noise'; end
+                            title(ax,title_lines,'Interpreter','none','FontSize',18)
+                            legend(ax,'Location','eastoutside','Interpreter','none','FontSize',24)
+                            set(ax,'FontSize',24,'Box','off','TickDir','out'); grid(ax,'on')
+                            if CFG.block3.save_flag; exportgraphics(this_figure,overlay_files(measurei),'Resolution',200); end
+                            if CFG.block3.close_figures_flag; close(this_figure); end
+                        end
+                        if CFG.block3.save_flag; save(overlay_file,'overlay_info','overlay_files'); end
+                    end
+                    session_overlays{piecei} = struct('piece',piece_names(piecei),'recording',"", ...
+                        'title',group_title,'ncurves',ncurves,'labels',labels,'colors',colors,'styles',styles, ...
+                        'session_means',session_means,'figure_files',overlay_files, ...
+                        'insufficient_cycles_flag',any(vertcat(session_means.insufficient_cycles),'all'), ...
+                        'bandwidth_below_resolution_flag',any(vertcat(session_means.bandwidth_below_resolution),'all'), ...
+                        'marker_noise_flag',marker_noise_display_flag);
+                end
+            end
             if CFG.block3.save_flag
                 catalog = struct('stage',this_stage,'settings',visual_settings, ...
                     'observations',observations,'overlays',vertcat(overlays{:}));
@@ -1938,6 +2074,11 @@ if CFG.block3.run_flag
                 if segment_mean_flag
                     catalog.segment_mean_policy = "equal_available_segments";
                     catalog_file = fullfile(path_visual,this_stage,'figure_catalog_segment_mean.json');
+                end
+                if session_mean_flag
+                    catalog.segment_palette = segment_palette;
+                    catalog.session_overlays = vertcat(session_overlays{:});
+                    catalog_file = fullfile(path_visual,this_stage,'figure_catalog_session_means.json');
                 end
                 file_id = fopen(catalog_file,'w');
                 assert(file_id >= 0,'Cannot write %s.',catalog_file);
