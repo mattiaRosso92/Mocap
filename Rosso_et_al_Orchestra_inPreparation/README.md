@@ -399,12 +399,34 @@ Bins flagged for limited cycles or bandwidth remain included in the mean.
 A sharper normalized mean is an exploratory observation, not validation of
 the chosen beat estimates or evidence by itself for the plasticity hypothesis.
 
-Mean overlays and numerical arrays are saved in `overlays_segment_mean` and
-`figure_catalog_segment_mean.json`. Existing individual spatial exports,
-Hz cores, and earlier overlay files are preserved. The report builder follows `figure_catalog_selection.json` from the latest
-segment export, so disabling means cannot silently select an earlier mean
-catalog. For exports without this selection file, it prefers the mean catalog
-when available. It checks the arithmetic against the saved individual curves. Full-piece session overlays are unchanged.
+`CFG.block3.session_mean_flag=true` (default; requires `segment_mean_flag=true`)
+also compares these exact means across sessions, with one component-1 plot and
+one H2 plot per piece. Each curve represents a single recording: D1/R1 and
+D1/R2 remain separate, as do Concert 1 and Concert 2. Sessions follow the same
+temporal order and red-to-light-blue rehearsal / purple concert palette as
+full pieces; Concert 2 is dashed. Counts in the legend describe the available
+segments, not an identical matched set across recordings. In particular,
+Giant D2/R2 lacks its Start segment. H2 is the mean of individual entropies,
+not the entropy of pooled eigenvalues. Support markers on means indicate that
+at least one contributing segment is flagged; those bins are still included.
+
+The Segments explorer opens on **Session averages**. **Individual segments**
+retains every curve and its black mean, using a separate green-to-gold palette
+in score order. The recording filter narrows session comparisons to the
+matching piece while retaining all sessions in that piece, like Full pieces.
+Both views support physical/legacy, continuous/cropped, and Hz/beat choices.
+
+New exports use `overlays_session_means`, `overlays_segment_mean_green_gold`
+and `figure_catalog_session_means.json`. Disabling session comparisons retains
+the historical `overlays_segment_mean` / `figure_catalog_segment_mean.json`
+route. Existing spatial exports, numerical cores, and earlier overlay files
+are preserved. The report builder follows `figure_catalog_selection.json`
+from the latest segment export; this small pointer selects the current catalog
+without deleting earlier variants. To disable all means, turn off both flags.
+The builder checks each recording mean against its individual curves and each
+session comparison against those same recording means. Full-piece overlays
+are unchanged. Regenerating Block 3 and the report is sufficient; no core
+re-estimation is needed for this display change.
 
 ## Continuous filtering with section-specific covariances
 
@@ -425,9 +447,9 @@ idx_excluded = setdiff(1:npnts_full,idx_section);
 method. `bad_segments` accepts one-based sample indices, not a two-column
 interval list. Both the broadband reference and narrowband covariance use
 the retained section, with within-section centering and an N−1 denominator.
-Filtering receives the full recording; samples are neither zeroed nor chopped.
-The exclusion applies to all channels and does not implement musician-specific
-playing-status weights. No additional bad-sample list is inferred.
+Filtering receives the full recording; the temporal exclusion neither zeroes
+nor chops samples. It applies to all channels and is independent of the
+optional marker replacement described below. No additional bad-sample list is inferred.
 
 The 28 November audit verified that all 351 existing segment CSVs equal
 their corresponding full-recording row slices exactly, including 41,779,254
@@ -480,6 +502,105 @@ Independent audit artifacts are in the ignored
 `FREQNESS_Output/_Audit_2026-11-28_continuous_windows` and
 `FREQNESS_Output/_Run_2026-11-29_continuous_review` folders.
 
+## Inactive musicians: fixed-dimension noise replacement
+
+The existing `FREQNESS_NetworkEstimation_Mocap` function now accepts
+`bad_markers`: one-based physical-marker positions in its XYZ input, not raw
+trajectory IDs or individual coordinate rows. The implementation retains
+every marker, eigenvalue and requested component. Fully inactive markers are
+replaced with independent Gaussian noise throughout the complete filtering
+input, before both covariance matrices and component projections. There is
+no switching between measured values and noise at section boundaries.
+The existing covariance, regularization and decomposition loop is unchanged.
+
+The default `bad_marker_noise_ratio=1e-6` is a **standard-deviation ratio**
+(nominal variance ratio `1e-12`) relative to the median positive SD of active
+coordinates across the full filtering input. `bad_marker_seed=0` uses a local
+random stream, leaving the caller's global RNG unchanged. Entirely zero
+coordinate axes are preserved, including this study's unmeasured Z axis.
+Noise is white in the selected position/velocity analysis domain; this study
+uses positions. Excluded-marker NaNs do not enter active-marker gap detection.
+Tiny noise is a replacement policy, not a fractional GED weight; its numerical
+effect depends on the current regularization and coordinate scale.
+
+Block 2 exposes these settings:
+
+```matlab
+CFG.block2.exclude_inactive_flag = true;
+CFG.block2.activity_file = fullfile(path_study,'reviewed_activity_catalog.json');
+CFG.block2.bad_marker_noise_ratio = 1e-6;
+CFG.block2.bad_marker_seed = 0;
+```
+
+The default flag is false. A catalog is required when enabled; its top-level
+fields are `contract_version=1`, `analysis_unit='existing_movement_segment'`
+and `observations`. Each observation contains:
+
+- `piece`, `recording`, `segment_index`, `segment_label`: the exact manifest key.
+- `manifest_sha256`: the unchanged motion manifest's SHA-256 digest.
+- `status`: `reviewed` permits estimation; other statuses await review.
+- `track_ids`: the complete ordered numeric ID list from the trajectory CSV.
+- `playing_status`: one `active`, `inactive`, `partial` or `unknown` entry per ID.
+- `annotation_source`: the source supporting that window-specific assignment.
+
+Only `inactive` markers are replaced; `partial` markers retain measured
+trajectories. Missing, unreviewed or unknown assignments receive the explicit
+`activity_review` status and are not analyzed. Stale manifests and mismatched
+track lists are errors. The conductor must not be classified as inactive
+merely because it is absent from an instrumental playing table. Reviewed
+window membership does not verify the separately provisional musician labels.
+
+The pipeline maps numeric IDs to current marker positions, passes `bad_markers`
+to the estimator, and saves requested and realized replacement provenance.
+Catalog content, noise ratio and seed enter a separate segment-cache signature;
+original trajectories and existing results are preserved. Full pieces do not
+use section-specific replacement. Updating estimator source also changes the
+existing source-hashed routes, including otherwise unchanged default runs.
+
+All figure types identify activity replacement, with replaced-marker counts
+in spatial titles and per-segment landscape legends. The report builder checks
+that the published mask matches its activity metadata and builds separate
+reports for measured and activity-replaced segment results. It never silently
+combines those policies. The existing production gallery still contains
+measured-marker results.
+
+**Production activity assignment is pending.** `Sections_annotations` contains
+playing proportions for Peter's score sections, not their correspondence to
+the movement sample windows. The read-only audit found no ELAN file or crosswalk:
+
+| Piece | Existing movement segments per recording | Peter's score sections |
+| --- | ---: | ---: |
+| Carmen / Bizet | 16 | 9 |
+| Giant / Saeverud | 15 | 14 |
+| Juliet / Tchaikovsky | 20 | 24 |
+| Siviglia / Rossini | 12 | 10 |
+| Strings / Barber | 7 | 10 |
+
+`Prop=0` supports inactivity throughout the annotated score section; a partial
+bar proportion does not locate its rests. Section numbers cannot be joined
+directly to movement-segment indices. An ELAN section-tier crosswalk or a
+reviewed per-movement-window track-status catalog is needed for production.
+Violin A/B, some doubled winds/brass and generic percussion labels also need
+explicit score-part correspondence; recording identities remain provisional.
+
+On 30 November, validation passed all **29 estimator tests, 54 study tests
+and 18 Python tests**. Eight additional comparisons against the pre-feature
+estimator matched every existing output field exactly across GED/PCA,
+position/velocity and automatic/explicit widths. The synthetic integration
+checked both calibrations and filtering contexts, non-sequential track IDs,
+all-active windows, cache separation and provisional beat normalization.
+Browser checks passed for all five synthetic figure types in Hz and beat
+views, and for the separate measured-data report retaining all 9,038 figures.
+Only the existing estimator changed among 36 tracked toolbox source files;
+30,805 earlier output files retained their sizes and modification times.
+
+The real-data missing-mapping audit produced **351 `activity_review` rows,
+one missing-source row and zero saved activity-replaced cores**. No scientific
+activity assignments were invented. Validation artifacts are in the ignored
+`FREQNESS_Output/_Run_2026-11-30_bad_markers` directory; its synthetic examples
+are explicitly labelled and are not orchestra findings. No full production
+replacement run has been performed.
+
 
 ## Validation
 
@@ -491,6 +612,7 @@ results = runtests({ ...
     'Rosso_et_al_Orchestra_inPreparation/tests/testOrchestraSpatialDisplays.m', ...
     'Rosso_et_al_Orchestra_inPreparation/tests/testOrchestraBeatCore.m', ...
     'Rosso_et_al_Orchestra_inPreparation/tests/testOrchestraContinuousCore.m', ...
+    'Rosso_et_al_Orchestra_inPreparation/tests/testOrchestraBadMarkers.m', ...
     'Rosso_et_al_Orchestra_inPreparation/tests/testOrchestraTempoReview.m', ...
     'Rosso_et_al_Orchestra_inPreparation/tests/testOrchestraLabels.m', ...
     'FREQNESS_Mocap_Toolbox/tests/testFREQNESSFilterWidthsMocap.m'});
@@ -498,7 +620,7 @@ assertSuccess(results)
 ```
 
 The tests execute the actual script against temporary deterministic CSVs,
-compare estimates with direct calls to the unchanged toolbox, check complete
+compare estimates with direct calls to the toolbox, check complete
 frame/track retention and normalization, exercise missing/invalid inputs and
 cache reuse, verify H2 against its defining equation, check numeric session
 ordering and boundary/tied peak selection, and generate figures independently
@@ -520,8 +642,9 @@ the unchanged 2-BPM tolerance using the same broad search bounds. Then inspect
 representative real audio against independent human beat references before
 reviewed acceptance. The explicitly provisional policy may cover the remaining
 segments while retaining all unverified flags. Automatic acceptance is unavailable.
-New score-section mapping, verification of provisional
-musician labels and not-playing exclusions remain deferred.
+New score-section mapping and verification of provisional musician labels
+remain deferred. The marker-replacement feature is available, but production
+not-playing exclusions await the required activity mapping.
 
 ## November 2026 implementation status
 
@@ -532,21 +655,23 @@ musician labels and not-playing exclusions remain deferred.
 | 3 — Segment tempo | **PROVISIONAL normalization implemented, computed and audited.** Segments open normalized by default; the separate reviewed route remains available. | **VERIFICATION STILL REQUIRED: musical beat level / half-double ambiguity, within-segment tempo stability, and WAV-to-motion alignment.** Provisional selection uses the first-ranked whole-WAV MIR candidate without octave correction; all 351 candidates remain unaccepted. The 15-clip listening packet remains available for human review. |
 | 4 — Spatial displays | Complete: both calibrations, segment contexts and frequency references exported | Absolute coordinates and XY norms retain signed cores and record their display denominators; patterns use each observation's empirical leading-component maximum. |
 | 5 — Musician labels | Complete: 2,862 provisional labelled matrices across full pieces and all segment configurations | Uses the named Carmen demo's numeric-ID assignments, retaining Track_ID beside each label. **Peter Keller must double-check by visual inspection**: recording-specific correspondence is unverified and historical violin assignments differ. |
-| 6 — Annotation-based weighting/masking of non-playing musicians | Sensitivity experiment complete; **toolbox feature not implemented** | Removal, zero padding and independent-noise padding were compared across amplitudes/seeds; the numerical helpers passed a three-case actual MATLAB crosscheck. Post-filter covariance masking is under discussion. The study still uses all musicians; its common time mask does not apply playing-status weights. |
+| 6 — Annotation-based weighting/masking of non-playing musicians | **Tiny-noise replacement implemented and audited in the existing estimator and Block 2; production mapping pending** | Full dimensionality and continuous filtering are retained. Production assignment awaits score-section-to-movement mapping and unresolved score-part identities. Partial activity is not weighted; the existing gallery still uses measured trajectories. |
 | 3+6 — Section/tempo/weighting integration | Deferred | Map existing WAV and motion segments to Peter's score sections so tempo normalization and playing-status weights refer to the same intervals. |
 
-The provisional production run completed **1,404 new segment cores**: 351
+The November 29 provisional production run completed **1,404 new segment cores**: 351
 segments under both calibrations and both filtering contexts. The explorer
-now includes **9,038 original MATLAB figures** and **216 component-1/H2
+now includes **9,118 original MATLAB figures** and **216 component-1/H2
 segment-overlay pairs with equal-weight means**, covering the Hz and
-provisional beat references. Full pieces retain their Hz session overlays.
+provisional beat references, plus **40 session-comparison pairs** (five pieces
+under eight configurations). Individual segments use green-to-gold; comparisons
+use the full-piece session colors. Full pieces retain their Hz session overlays.
 The current report is
-`FREQNESS_Output/_Run_2026-11-29_provisional_beat_mean/report/index.html`.
+`FREQNESS_Output/_Run_2026-11-30_session_means/report/index.html`.
 Opening segments defaults to physical filters, continuous context and
-provisional normalization. Returning from Full pieces restores the normalized
+provisional normalization, with **Session averages** selected. Returning from Full pieces restores the normalized
 segment default; an explicit Hz selection remains available within segments.
 
-Validation passed: 48 MATLAB study tests, 17 Python tests (10 gallery and
+Validation of the November 29 core run passed: 48 MATLAB study tests, 17 Python tests (10 gallery and
 seven listening-packet tests), four real-data smoke configurations, and a
 targeted MATLAB check that switching segment means off selects the standard
 catalog without deleting either export. The production audit checked all
@@ -558,7 +683,20 @@ sample of every projection tensor. All 13,798 protected earlier outputs kept
 their sizes and modification times; all 278 toolbox source hashes were
 unchanged. Browser navigation, default references, provisional banners,
 labelled matrices, XY views and image enlargement passed. Audit JSONs and
-logs are in the same ignored run directory.
+logs remain in `FREQNESS_Output/_Run_2026-11-29_provisional_beat_mean`.
+
+The November 30 session-display update passed **55 MATLAB study tests** and
+**19 Python tests** (12 gallery and seven listening-packet tests). The new
+synthetic check covers Hz and beat grids, unequal segment coverage, numeric
+session ordering and separate concert line styles. The production audit
+verified all 216 recording means, 40 comparison pairs, and unchanged numerical
+metadata for all 2,808 segment observations. Session colors and order agree
+exactly with Full pieces. Browser checks passed across all eight configurations,
+both landscape views, three spatial displays, enlargement, piece/recording
+filters and normalized navigation defaults. All 30,887 earlier output files retained their sizes
+and modification times; eight catalog-selection pointers were newly added.
+No numerical cores or toolbox functions changed in this display update.
+Validation artifacts are in `FREQNESS_Output/_Run_2026-11-30_session_means`.
 
 Normalized support diagnostics remain descriptive, with no bins omitted:
 
@@ -583,10 +721,10 @@ independent noise was effectively equivalent to zero padding under the current
 regularization, while padding differed from channel removal. All-zero channels
 have zero raw covariance, not maximal covariance. The experiment replaced entire
 traces; it does not validate switching measured positions to zeros/noise inside
-intervals before filtering. No toolbox function or activity-weighting feature
-was changed. The proposed implementation would preserve continuous filtering
-and apply section-specific channel masks to both covariance matrices before
-regularization; this remains a design decision.
+intervals before filtering. That experiment changed no toolbox function. The
+subsequent authorized feature uses tiny independent noise throughout the
+filtering input for selected markers; reduced-channel GED and covariance-only
+zero masking were not adopted.
 
 The earlier A/B integration passed 45 MATLAB study tests and 15 Python tests (eight
 gallery and seven listening-packet tests). An explicit comma delimiter fixed

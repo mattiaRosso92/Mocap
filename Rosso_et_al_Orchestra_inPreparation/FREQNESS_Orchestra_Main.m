@@ -68,6 +68,12 @@ CFG.block2.segment_labels = strings(0,1); % Empty = all manifest labels.
 % covariances. The alternative preserves the previous cropped-input cores.
 CFG.block2.filter_context = validatestring( ...
     'continuous_recording',{'continuous_recording','cropped_segment'});
+% Only reviewed, manifest-matched whole-window inactivity is eligible.
+% Partial playing remains measured; score-section numbers are never inferred.
+CFG.block2.exclude_inactive_flag = false;
+CFG.block2.activity_file = '';
+CFG.block2.bad_marker_noise_ratio = 1e-6; % SD / median positive active-coordinate SD.
+CFG.block2.bad_marker_seed = 0;
 
 % Visualization runs separately from estimation and only needs saved cores.
 % Enable after inspecting the core index CSVs. Empty selections mean all.
@@ -76,11 +82,14 @@ CFG.block3.stages = ["full_piece" "segment_piece"];
 CFG.block3.recordings = strings(0,1);
 CFG.block3.segment_labels = strings(0,1);
 CFG.block3.segment_mean_flag = true; % Equal weight per available segment/bin.
+CFG.block3.session_mean_flag = true; % Compare those means across recordings.
 % Component 1 only; H2 always uses the complete saved eigenspectrum.
 % Patterns use the maximum observed component-1 bin (first bin for ties).
-CFG.block3.color_first = [.85 .12 .15]; % First rehearsal / musical segment.
-CFG.block3.color_last = [.35 .75 .94];  % Last rehearsal / musical segment.
+CFG.block3.color_first = [.85 .12 .15]; % First rehearsal.
+CFG.block3.color_last = [.35 .75 .94];  % Last rehearsal.
 CFG.block3.color_concert = [.50 .22 .70]; % Concerts follow all rehearsals.
+CFG.block3.color_segment_first = [.05 .40 .28]; % Separate score-order palette.
+CFG.block3.color_segment_last = [.86 .66 .12];
 CFG.block3.plot_matrix_flag = true;
 % Provisional identities copied from the labelled Carmen demo in
 % CoE_2026_Hackaton/data/64track-deeplabcut-carmen.csv. The user authorised
@@ -189,6 +198,52 @@ if beat_reference_flag
     end
 end
 
+% An activity row describes the EXISTING movement window and every track.
+% This catalog does not verify the separate provisional instrument labels.
+validateattributes(CFG.block2.exclude_inactive_flag,{'logical'},{'scalar'});
+exclude_inactive_flag = CFG.block2.exclude_inactive_flag;
+if exclude_inactive_flag
+    validateattributes(CFG.block2.bad_marker_noise_ratio,{'numeric'}, ...
+        {'real','finite','scalar','positive'});
+    validateattributes(CFG.block2.bad_marker_seed,{'numeric'}, ...
+        {'real','finite','scalar','integer','>=',0,'<=',2^32-1});
+    assert(isfile(CFG.block2.activity_file),'Orchestra:ActivityCatalogRequired', ...
+        'Set CFG.block2.activity_file to a reviewed movement-window activity catalog.');
+    activity_source = fileread(CFG.block2.activity_file);
+    activity_engine = java.security.MessageDigest.getInstance('SHA-256');
+    activity_engine.update(unicode2native(activity_source,'UTF-8'));
+    activity_digest = typecast(activity_engine.digest(),'uint8');
+    activity_sha256 = lower(reshape(dec2hex(activity_digest,2)',1,[]));
+    activity_catalog = jsondecode(activity_source);
+    assert(isstruct(activity_catalog) && isscalar(activity_catalog) && ...
+        all(isfield(activity_catalog,{'contract_version','analysis_unit','observations'})) && ...
+        isequal(activity_catalog.contract_version,1) && ...
+        strcmp(activity_catalog.analysis_unit,'existing_movement_segment'), ...
+        'Orchestra:InvalidActivityCatalog', ...
+        'Expected contract_version=1 and analysis_unit=existing_movement_segment.');
+    activity_rows = activity_catalog.observations;
+    activity_keys = table(strings(0,1),strings(0,1),zeros(0,1),strings(0,1), ...
+        'VariableNames',{'Piece','Recording','SegmentIndex','SegmentLabel'});
+    if ~isempty(activity_rows)
+        required_activity_fields = {'piece','recording','segment_index','segment_label', ...
+            'manifest_sha256','status','track_ids','playing_status','annotation_source'};
+        assert(isstruct(activity_rows) && all(isfield(activity_rows,required_activity_fields)), ...
+            'Orchestra:InvalidActivityCatalog','Activity observation fields are incomplete.');
+        activity_indices = [activity_rows.segment_index]';
+        validateattributes(activity_indices,{'numeric'}, ...
+            {'real','finite','vector','integer','positive','numel',numel(activity_rows)});
+        activity_keys = table(lower(string({activity_rows.piece})'), ...
+            string({activity_rows.recording})',activity_indices, ...
+            string({activity_rows.segment_label})', ...
+            'VariableNames',{'Piece','Recording','SegmentIndex','SegmentLabel'});
+        assert(all(strlength(activity_keys.Piece)>0 & strlength(activity_keys.Recording)>0 & ...
+            strlength(activity_keys.SegmentLabel)>0) && ...
+            height(unique(activity_keys)) == height(activity_keys), ...
+            'Orchestra:InvalidActivityCatalog', ...
+            'Activity keys must be nonempty and unique by piece/recording/index/label.');
+    end
+end
+
 % Resolve the current checkout's estimator and selected calibration helper.
 % Content hashes enter the output signature so a toolbox update creates a
 % new route rather than colliding with scientifically valuable saved cores.
@@ -282,6 +337,18 @@ if continuous_context_flag
     segment_settings_signature = lower(reshape(dec2hex(signature_bytes,2)',1,[]));
     CFG.block2.results_path = fullfile(CFG.common.output_path,filter_output_tag, ...
         [analysis_tag '_continuous_recording_' segment_settings_signature(1:12)]);
+end
+if exclude_inactive_flag
+    activity_settings = struct('contract_version',1, ...
+        'segment_settings_signature',string(segment_settings_signature), ...
+        'policy',"independent_white_noise",'activity_catalog_sha256',string(activity_sha256), ...
+        'noise_sd_ratio',CFG.block2.bad_marker_noise_ratio,'seed',CFG.block2.bad_marker_seed, ...
+        'scope',"complete_filtering_input",'partial_policy',"retain_measured_trajectory");
+    signature_engine.update(uint8(jsonencode(activity_settings)));
+    signature_bytes = typecast(signature_engine.digest(),'uint8');
+    segment_settings_signature = lower(reshape(dec2hex(signature_bytes,2)',1,[]));
+    CFG.block2.results_path = [CFG.block2.results_path ...
+        '_inactive_noise_' segment_settings_signature(1:12)];
 end
 CFG.block2.output_path = fullfile(CFG.block2.results_path,'02_Core_SegmentPiece');
 CFG.block3.segment_output_path = fullfile(CFG.block2.results_path, ...
@@ -493,12 +560,17 @@ if CFG.block2.run_flag
             SEG.FilterContext = repmat("continuous_recording",nsegments,1);
             SEG.FilterContextSamples = nan(nsegments,1);
         end
+        if exclude_inactive_flag
+            SEG.ActivityStatus = repmat("not_selected",nsegments,1);
+            SEG.ActivityReviewReason = strings(nsegments,1);
+            SEG.ReplacedMarkers = nan(nsegments,1);
+        end
         if beat_reference_flag
             SEG.TempoStatus = repmat("not_selected",nsegments,1);
             SEG.TempoReviewReason = strings(nsegments,1);
             SEG.BeatHz = nan(nsegments,1);
         end
-        if beat_reference_flag || continuous_context_flag
+        if beat_reference_flag || continuous_context_flag || exclude_inactive_flag
             % Pin the motion/audio mapping as well as the WAV bytes. A
             % stable segment label cannot authorize a revised frame interval.
             manifest_file_id = fopen(manifest_file,'rb');
@@ -528,6 +600,40 @@ if CFG.block2.run_flag
                 warning('Orchestra:MissingSegment', ...
                     'Segment CSV is absent and will not be reconstructed: %s',source_file);
                 continue
+            end
+            bad_markers = [];
+            bad_marker_options = {};
+            if exclude_inactive_flag
+                SEG.Status(segi) = "activity_review";
+                idx_activity = find(activity_keys.Piece == this_piece & ...
+                    activity_keys.Recording == this_recording & ...
+                    activity_keys.SegmentIndex == manifest.index(segi) & ...
+                    activity_keys.SegmentLabel == string(manifest.label(segi)));
+                if isempty(idx_activity)
+                    SEG.ActivityStatus(segi) = "missing_catalog_row";
+                    SEG.ActivityReviewReason(segi) = "No exact movement-manifest key in the activity catalog.";
+                    continue
+                end
+                this_activity = activity_rows(idx_activity);
+                SEG.ActivityStatus(segi) = string(this_activity.status);
+                if ~strcmp(this_activity.status,'reviewed')
+                    SEG.ActivityReviewReason(segi) = "Activity mapping has not been reviewed for this movement window.";
+                    continue
+                end
+                playing_status = string(this_activity.playing_status(:));
+                assert(all(ismember(playing_status,["active" "inactive" "partial" "unknown"])), ...
+                    'Orchestra:InvalidActivityCatalog', ...
+                    'playing_status must contain active, inactive, partial or unknown.');
+                if isempty(playing_status) || any(playing_status == "unknown") || ...
+                        ~isscalar(string(this_activity.annotation_source)) || ...
+                        strlength(strtrim(string(this_activity.annotation_source))) == 0
+                    SEG.ActivityStatus(segi) = "incomplete_track_annotation";
+                    SEG.ActivityReviewReason(segi) = "Every track needs a known playing status and an annotation source.";
+                    continue
+                end
+                assert(strcmpi(manifest_sha256,this_activity.manifest_sha256), ...
+                    'Orchestra:ActivityManifestMismatch', ...
+                    'Activity row must refer to this unchanged movement manifest: %s.',manifest_file);
             end
             if beat_reference_flag
                 idx_tempo = find(tempo_keys.Piece == this_piece & ...
@@ -655,6 +761,22 @@ if CFG.block2.run_flag
             track_ids = str2double(erase(x_names,"x"));
             assert(numel(unique(track_ids)) == numel(track_ids), ...
                 'Duplicate track IDs in %s.',source_file);
+            if exclude_inactive_flag
+                validateattributes(this_activity.track_ids,{'numeric'}, ...
+                    {'real','finite','vector','nonempty','integer','positive'});
+                assert(isequal(this_activity.track_ids(:),track_ids(:)) && ...
+                    numel(playing_status) == numel(track_ids), ...
+                    'Orchestra:ActivityTrackMismatch', ...
+                    'Activity track_ids/statuses must cover the complete CSV track order: %s.',source_file);
+                bad_markers = find(playing_status == "inactive")'; % Marker POSITIONS, not trajectory IDs.
+                assert(numel(bad_markers) < numel(track_ids),'Orchestra:NoActiveMarkers', ...
+                    'At least one measured marker must remain in %s.',source_file);
+                bad_marker_options = {'bad_markers',bad_markers, ...
+                    'bad_marker_noise_ratio',CFG.block2.bad_marker_noise_ratio, ...
+                    'bad_marker_seed',CFG.block2.bad_marker_seed};
+                SEG.ReplacedMarkers(segi) = numel(bad_markers);
+                SEG.ActivityReviewReason(segi) = "Reviewed whole-window inactivity; partial playing remains measured.";
+            end
             this_values = this_data{:,:}; % [frames x (1 + 2*ntracks)].
             frame = this_values(:,1);
             npnts = size(this_values,1);
@@ -857,6 +979,18 @@ if CFG.block2.run_flag
                     'bandwidth_below_resolution_flag',expected_filter_width/(srate/npnts) < 1, ...
                     'rule',"section_cycles_and_full_record_filter_resolution_are_distinct");
             end
+            if exclude_inactive_flag
+                analysis_info.settings_signature = string(segment_settings_signature);
+                analysis_info.coordinate_policy = "csv_xy_zero_z_with_reviewed_inactive_marker_noise";
+                analysis_info.marker_noise = struct('policy',"independent_white_noise", ...
+                    'catalog_file',string(CFG.block2.activity_file), ...
+                    'catalog_sha256',string(activity_sha256),'activity_status',"reviewed", ...
+                    'annotation_source',string(this_activity.annotation_source), ...
+                    'excluded_track_ids',track_ids(bad_markers),'bad_markers',bad_markers, ...
+                    'partial_track_ids',track_ids(playing_status == "partial"), ...
+                    'noise_sd_ratio',CFG.block2.bad_marker_noise_ratio,'seed',CFG.block2.bad_marker_seed, ...
+                    'scope',"complete_filtering_input",'observation',this_activity);
+            end
 
             SEG.ntracks(segi) = ntracks;
             SEG.npnts(segi) = segment_npnts;
@@ -876,20 +1010,28 @@ if CFG.block2.run_flag
             fprintf('\nsegment_piece: %s | %d tracks, %d frames; time series %.1f MiB\n', ...
                 source_file,ntracks,npnts,8*CFG.common.ncomps*npnts*numel(frex)/2^20);
             if continuous_context_flag
-                % No cropping, zeroing or interpolation: both covariances use
-                % idx_cov after full-record filtering. GED.ts keeps full time.
+                % Both covariances use idx_cov after full-record filtering.
+                % Optional marker noise spans the full input; no time switching.
                 GED = FREQNESS_NetworkEstimation_Mocap(markData,frex,srate, ...
                     'method',CFG.common.method,'kinematics',CFG.common.kinematics, ...
                     'duration',[],'bad_segments',idx_excluded, ...
                     'fwidth',filter_width,'filter',filter_type, ...
                     'ncomps',CFG.common.ncomps,'regularisation',CFG.common.regularisation, ...
-                    'interpolate_gaps',false);
+                    'interpolate_gaps',false,bad_marker_options{:});
             else
                 GED = FREQNESS_NetworkEstimation_Mocap(markData,frex,srate, ...
                     'method',CFG.common.method,'kinematics',CFG.common.kinematics, ...
                     'fwidth',filter_width,'filter',filter_type, ...
                     'ncomps',CFG.common.ncomps,'regularisation',CFG.common.regularisation, ...
-                    'interpolate_gaps',false);
+                    'interpolate_gaps',false,bad_marker_options{:});
+            end
+            if exclude_inactive_flag
+                assert(isequal(GED.bad_markers,bad_markers) && ...
+                    strcmp(GED.bad_marker_info.policy,'independent_white_noise') && ...
+                    GED.bad_marker_info.noise_sd_ratio == CFG.block2.bad_marker_noise_ratio && ...
+                    GED.bad_marker_info.seed == CFG.block2.bad_marker_seed, ...
+                    'Orchestra:MarkerNoiseContract','Toolbox marker-noise provenance disagrees with the selected mask.');
+                marker_noise_info = GED.bad_marker_info; % Small display provenance; GED.ts stays unloaded.
             end
             assert(isequal(GED.fwhm,expected_filter_width), ...
                 'Core output did not use the requested filter-width calibration.');
@@ -918,6 +1060,7 @@ if CFG.block2.run_flag
             temporary_file = [tempname(output_folder) '.mat'];
             save(temporary_file,'GED','analysis_info','CFG','frex','srate', ...
                 'marklabels','marker_position','-v7.3')
+            if exclude_inactive_flag; save(temporary_file,'marker_noise_info','-append'); end
             movefile(temporary_file,output_file,'f')
             SEG.Status(segi) = "saved";
             clear GED markData this_data this_values saved_core
@@ -929,10 +1072,10 @@ if CFG.block2.run_flag
     SEG = vertcat(segment_tables{:});
     if ~isfolder(CFG.block2.output_path); mkdir(CFG.block2.output_path); end
     writetable(SEG,fullfile(CFG.block2.output_path,'core_index.csv'))
-    fprintf('\nSections: %d saved, %d reused, %d missing, %d tempo review, %d not selected.\n', ...
+    fprintf('\nSections: %d saved, %d reused, %d missing, %d tempo review, %d activity review, %d not selected.\n', ...
         nnz(SEG.Status == "saved"),nnz(SEG.Status == "existing"), ...
         nnz(SEG.Status == "missing_source"),nnz(SEG.Status == "tempo_review"), ...
-        nnz(SEG.Status == "not_selected"));
+        nnz(SEG.Status == "activity_review"),nnz(SEG.Status == "not_selected"));
 end
 
 
@@ -1054,6 +1197,11 @@ if CFG.block3.run_flag
                 end
             end
             continuous_display_flag = stage_filter_context == "continuous_recording";
+            marker_noise_display_flag = this_stage == "segment_piece" && ...
+                isfield(CFG.block2,'exclude_inactive_flag') && CFG.block2.exclude_inactive_flag;
+            if marker_noise_display_flag
+                visual_settings.marker_noise_policy = "independent_white_noise";
+            end
             support_display_flag = display_frequency_reference == "beat" || continuous_display_flag;
             if continuous_display_flag
                 visual_settings.filter_context = stage_filter_context;
@@ -1077,6 +1225,21 @@ if CFG.block3.run_flag
                 if this_stage == "segment_piece" && ~isempty(CFG.block3.segment_labels) && ...
                         ~ismember(string(info.segment.label),string(CFG.block3.segment_labels))
                     continue
+                end
+                assert(isfield(info,'marker_noise') == marker_noise_display_flag, ...
+                    'Orchestra:MarkerNoiseDisplayMismatch', ...
+                    'Measured-only and marker-noise cores require separate display routes: %s.',core_files(filei));
+                if marker_noise_display_flag
+                    saved_noise = load(core_files(filei),'marker_noise_info');
+                    assert(isfield(saved_noise,'marker_noise_info') && ...
+                        strcmp(info.marker_noise.policy,'independent_white_noise') && ...
+                        strcmp(saved_noise.marker_noise_info.policy,'independent_white_noise') && ...
+                        saved_noise.marker_noise_info.noise_sd_ratio == info.marker_noise.noise_sd_ratio && ...
+                        saved_noise.marker_noise_info.seed == info.marker_noise.seed, ...
+                        'Orchestra:MarkerNoiseContract','Marker-noise provenance is missing or inconsistent: %s.',core_files(filei));
+                    this_marker_noise = info.marker_noise;
+                    this_marker_noise.toolbox_info = saved_noise.marker_noise_info;
+                    replaced_marker_count = numel(info.marker_noise.bad_markers);
                 end
                 % These cores are v7.3. Read just eigenvalues and, when needed,
                 % patterns; loading GED would also load large unused time series.
@@ -1275,6 +1438,10 @@ if CFG.block3.run_flag
                 observation_label = info.piece+" | "+recording_label;
                 if this_stage == "segment_piece"
                     observation_label = observation_label+" | segment "+segment_index+": "+segment_label;
+                end
+                if marker_noise_display_flag
+                    observation_label = observation_label+newline+ ...
+                        sprintf('Inactive markers replaced with noise (n=%d)',replaced_marker_count);
                 end
                 source_stat = dir(core_files(filei));
                 visual_info = struct('source',info,'source_bytes',source_stat.bytes, ...
@@ -1504,6 +1671,10 @@ if CFG.block3.run_flag
                     'source_bytes',source_stat.bytes,'source_modified',source_stat.datenum, ...
                     'figure_files',figure_files,'figure_roles',figure_roles, ...
                     'spatial_display',spatial_display);
+                if marker_noise_display_flag
+                    observations{selected_count}.marker_noise = this_marker_noise;
+                    observations{selected_count}.replaced_marker_count = replaced_marker_count;
+                end
                 if this_frequency_reference == "beat"
                     observations{selected_count}.frequency_reference = "beat";
                     observations{selected_count}.frex_norm = this_frex_norm;
@@ -1554,6 +1725,15 @@ if CFG.block3.run_flag
             % their equally weighted mean on the shared Hz or beat-ratio grid.
             segment_mean_flag = this_stage == "segment_piece" && ...
                 (~isfield(CFG.block3,'segment_mean_flag') || CFG.block3.segment_mean_flag);
+            session_mean_flag = this_stage == "segment_piece" && ...
+                isfield(CFG.block3,'session_mean_flag') && CFG.block3.session_mean_flag;
+            if session_mean_flag
+                assert(segment_mean_flag,'Orchestra:MissingSegmentMeans', ...
+                    'Session comparisons require CFG.block3.segment_mean_flag=true.');
+                segment_palette = [CFG.block3.color_segment_first;CFG.block3.color_segment_last];
+                validateattributes(segment_palette,{'numeric'}, ...
+                    {'real','finite','size',[2 3],'>=',0,'<=',1});
+            end
             if this_stage == "full_piece"
                 group_keys = string({observations.piece});
             else
@@ -1586,11 +1766,21 @@ if CFG.block3.run_flag
                     progression = ([this_observations.segment_index]'-1)/ ...
                         max(1,max([this_observations.segment_index])-1);
                     colors = (1-progression)*CFG.block3.color_first + progression*CFG.block3.color_last;
+                    if session_mean_flag
+                        colors = (1-progression)*segment_palette(1,:) + progression*segment_palette(2,:);
+                    end
                     labels(:) = compose('%02d | %s',[this_observations.segment_index]', ...
                         string({this_observations.segment_label})');
                     group_title = this_observations(1).piece+" | "+ ...
                         this_observations(1).recording_label+" | musical segments in score order";
                     relative_folder = fullfile(this_observations(1).piece,this_observations(1).recording);
+                end
+                if marker_noise_display_flag
+                    replaced_marker_counts = [this_observations.replaced_marker_count];
+                    labels = labels+compose(' [noise n=%d]',replaced_marker_counts(:));
+                    group_title = group_title+newline+sprintf( ...
+                        'Inactive markers replaced with noise (n=%d-%d across segments)', ...
+                        min(replaced_marker_counts),max(replaced_marker_counts));
                 end
                 if display_frequency_reference == "beat"
                     assert(all(arrayfun(@(x) isequal(x.plot_frex,this_observations(1).plot_frex) && ...
@@ -1612,6 +1802,9 @@ if CFG.block3.run_flag
                 path_overlay = fullfile(path_visual,this_stage,relative_folder,'overlays');
                 if segment_mean_flag
                     path_overlay = fullfile(path_visual,this_stage,relative_folder,'overlays_segment_mean');
+                end
+                if session_mean_flag
+                    path_overlay = fullfile(path_visual,this_stage,relative_folder,'overlays_segment_mean_green_gold');
                 end
                 overlay_files = fullfile(path_overlay,["landscape_component1.png";"landscape_H2.png"]);
                 overlay_file = fullfile(path_overlay,'landscape_data.mat');
@@ -1731,6 +1924,10 @@ if CFG.block3.run_flag
                     'colors',colors,'figure_files',overlay_files);
                 if this_stage == "segment_piece"; overlays{groupi}.recording = this_observations(1).recording; end
                 if segment_mean_flag; overlays{groupi}.segment_mean = segment_mean; end
+                if marker_noise_display_flag
+                    overlays{groupi}.marker_noise_flag = true;
+                    overlays{groupi}.replaced_marker_counts = replaced_marker_counts;
+                end
                 if display_frequency_reference == "beat"
                     overlays{groupi}.frequency_reference = "beat";
                 end
@@ -1741,6 +1938,124 @@ if CFG.block3.run_flag
                         any(arrayfun(@(x) any(x.bandwidth_below_resolution),this_observations));
                 end
                 if continuous_display_flag; overlays{groupi}.filter_context = stage_filter_context; end
+            end
+            % Compare one segment mean per recording, retaining rehearsals
+            % within each day and separate concerts. Reuse the exact means
+            % above: no pooling of eigenvalues, duration weighting or regridding.
+            session_overlays = cell(0,1);
+            if session_mean_flag
+                piece_names = unique(string({observations.piece}),'stable');
+                session_overlays = cell(numel(piece_names),1);
+                for piecei = 1:numel(piece_names)
+                    idx_overlays = find(cellfun(@(x) x.piece == piece_names(piecei),overlays));
+                    ncurves = numel(idx_overlays);
+                    session_means = cell(ncurves,1);
+                    for sessioni = 1:ncurves
+                        this_overlay = overlays{idx_overlays(sessioni)};
+                        mask_recording = string({observations.recording}) == this_overlay.recording & ...
+                            string({observations.piece}) == piece_names(piecei);
+                        this_observations = observations(mask_recording);
+                        this_mean = this_overlay.segment_mean;
+                        this_mean.recording = this_overlay.recording;
+                        this_mean.recording_label = this_observations(1).recording_label;
+                        this_mean.concert_flag = this_observations(1).concert_flag;
+                        this_mean.insufficient_cycles = false(size(this_mean.frex));
+                        this_mean.bandwidth_below_resolution = false(size(this_mean.frex));
+                        if support_display_flag
+                            this_mean.insufficient_cycles = any(vertcat(this_observations.insufficient_cycles),1);
+                            this_mean.bandwidth_below_resolution = any(vertcat(this_observations.bandwidth_below_resolution),1);
+                        end
+                        session_means{sessioni} = this_mean;
+                    end
+                    session_means = vertcat(session_means{:});
+                    assert(all(arrayfun(@(x) isequal(x.frex,session_means(1).frex),session_means)), ...
+                        'Orchestra:IncompatibleSessionGrid','Session means must share the native analysis grid.');
+                    colors = zeros(ncurves,3);
+                    styles = repmat("-",ncurves,1);
+                    idx_rehearsal = find(~[session_means.concert_flag]);
+                    progression = linspace(0,1,max(2,numel(idx_rehearsal)))';
+                    if isscalar(idx_rehearsal); progression = 0; end
+                    colors(idx_rehearsal,:) = (1-progression(1:numel(idx_rehearsal)))*CFG.block3.color_first + ...
+                        progression(1:numel(idx_rehearsal))*CFG.block3.color_last;
+                    idx_concert = find([session_means.concert_flag]);
+                    colors(idx_concert,:) = repmat(CFG.block3.color_concert,numel(idx_concert),1);
+                    if numel(idx_concert) > 1; styles(idx_concert(2:2:end)) = "--"; end
+                    labels = string({session_means.recording_label})' + ...
+                        compose(' | mean of %d segments',[session_means.nsegments]');
+                    group_title = piece_names(piecei)+" | segment means across sessions";
+                    path_overlay = fullfile(path_visual,this_stage,piece_names(piecei),'overlays_session_means');
+                    overlay_files = fullfile(path_overlay,["landscape_component1.png";"landscape_H2.png"]);
+                    overlay_file = fullfile(path_overlay,'landscape_data.mat');
+                    overlay_info = struct('settings',visual_settings,'session_means',session_means, ...
+                        'colors',colors,'labels',labels,'styles',styles,'font_sizes',[24 24 18]);
+                    reuse_overlay = false;
+                    if CFG.block3.save_flag && isfile(overlay_file) && ~CFG.block3.overwrite_flag
+                        saved_overlay = load(overlay_file,'overlay_info');
+                        assert(isequaln(saved_overlay.overlay_info,overlay_info), ...
+                            'Orchestra:IncompatibleVisualization','Session comparison settings differ: %s.',overlay_file);
+                        reuse_overlay = all(isfile(overlay_files));
+                    elseif CFG.block3.save_flag && ~CFG.block3.overwrite_flag && any(isfile(overlay_files))
+                        error('Orchestra:UnidentifiedFigures','Session comparison lacks provenance: %s.',path_overlay);
+                    end
+                    if ~reuse_overlay
+                        if CFG.block3.save_flag && ~isfolder(path_overlay); mkdir(path_overlay); end
+                        for measurei = 1:2
+                            this_figure = figure('Color','w','Position',[50 50 1250 700]);
+                            ax = axes('Parent',this_figure); hold(ax,'on')
+                            for sessioni = 1:ncurves
+                                this_values = session_means(sessioni).component1;
+                                if measurei == 2; this_values = session_means(sessioni).H2; end
+                                plot(ax,session_means(sessioni).frex,this_values,'Color',colors(sessioni,:), ...
+                                    'LineStyle',styles(sessioni),'LineWidth',2.5,'DisplayName',labels(sessioni));
+                                if support_display_flag
+                                    for warningi = 1:2
+                                        mask_warning = session_means(sessioni).insufficient_cycles;
+                                        warning_marker = 'x';
+                                        if warningi == 2
+                                            mask_warning = session_means(sessioni).bandwidth_below_resolution;
+                                            warning_marker = '^';
+                                        end
+                                        plot(ax,session_means(sessioni).frex(mask_warning),this_values(mask_warning), ...
+                                            'LineStyle','none','Marker',warning_marker,'MarkerSize',7, ...
+                                            'Color',colors(sessioni,:),'HandleVisibility','off');
+                                    end
+                                end
+                            end
+                            xlim(ax,[session_means(1).frex(1) session_means(1).frex(end)])
+                            if measurei == 1
+                                ylabel(ax,'Mean component 1 (% of complete eigenvalue sum)'); ylim(ax,[0 100])
+                            else
+                                ylabel(ax,'Mean segment H2 entropy (nats)'); ylim(ax,[0 log(3*max([observations.ntracks]))])
+                            end
+                            xlabel(ax,'Frequency (Hz)')
+                            if display_frequency_reference == "beat"
+                                xlabel(ax,'Frequency / segment beat frequency (dimensionless)')
+                            elseif ~all([observations.srate_confirmed])
+                                xlabel(ax,'Nominal frequency (Hz; sampling rate unconfirmed)')
+                            end
+                            title_lines = {char(group_title);'Equal weight per available segment; missing segments not imputed'};
+                            if isfield(visual_settings,'normalization_status') && visual_settings.normalization_status == "provisional"
+                                title_lines{end+1} = 'PROVISIONAL: tempo and audio/motion alignment unverified';
+                            end
+                            if support_display_flag
+                                title_lines{end+1} = 'x / triangles: at least one contributing segment has limited cycles / bandwidth';
+                            end
+                            if marker_noise_display_flag; title_lines{end+1} = 'Inactive markers replaced with noise'; end
+                            title(ax,title_lines,'Interpreter','none','FontSize',18)
+                            legend(ax,'Location','eastoutside','Interpreter','none','FontSize',24)
+                            set(ax,'FontSize',24,'Box','off','TickDir','out'); grid(ax,'on')
+                            if CFG.block3.save_flag; exportgraphics(this_figure,overlay_files(measurei),'Resolution',200); end
+                            if CFG.block3.close_figures_flag; close(this_figure); end
+                        end
+                        if CFG.block3.save_flag; save(overlay_file,'overlay_info','overlay_files'); end
+                    end
+                    session_overlays{piecei} = struct('piece',piece_names(piecei),'recording',"", ...
+                        'title',group_title,'ncurves',ncurves,'labels',labels,'colors',colors,'styles',styles, ...
+                        'session_means',session_means,'figure_files',overlay_files, ...
+                        'insufficient_cycles_flag',any(vertcat(session_means.insufficient_cycles),'all'), ...
+                        'bandwidth_below_resolution_flag',any(vertcat(session_means.bandwidth_below_resolution),'all'), ...
+                        'marker_noise_flag',marker_noise_display_flag);
+                end
             end
             if CFG.block3.save_flag
                 catalog = struct('stage',this_stage,'settings',visual_settings, ...
@@ -1759,6 +2074,11 @@ if CFG.block3.run_flag
                 if segment_mean_flag
                     catalog.segment_mean_policy = "equal_available_segments";
                     catalog_file = fullfile(path_visual,this_stage,'figure_catalog_segment_mean.json');
+                end
+                if session_mean_flag
+                    catalog.segment_palette = segment_palette;
+                    catalog.session_overlays = vertcat(session_overlays{:});
+                    catalog_file = fullfile(path_visual,this_stage,'figure_catalog_session_means.json');
                 end
                 file_id = fopen(catalog_file,'w');
                 assert(file_id >= 0,'Cannot write %s.',catalog_file);

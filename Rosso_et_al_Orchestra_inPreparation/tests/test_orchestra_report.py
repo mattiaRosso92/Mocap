@@ -142,6 +142,44 @@ class ReportTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Duplicate catalog'):
                 report.build_report([physical, physical], root / 'report')
 
+    def test_activity_replacement_metadata_and_separate_reports(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            physical = self.make_catalog(root, 'physical')
+            file = physical / 'segment_piece' / 'figure_catalog.json'
+            catalog = json.loads(file.read_text())
+            catalog['settings']['marker_noise_policy'] = 'independent_white_noise'
+            marker_info = {'policy': 'independent_white_noise', 'activity_status': 'reviewed',
+                'scope': 'complete_filtering_input', 'annotation_source': 'reviewed fixture',
+                'bad_markers': [2], 'excluded_track_ids': [42], 'noise_sd_ratio': 1e-6, 'seed': 0,
+                'observation': {'status': 'reviewed', 'track_ids': [7, 42], 'playing_status': ['partial', 'inactive']},
+                'toolbox_info': {'policy': 'independent_white_noise', 'noise_sd_ratio': 1e-6,
+                                 'seed': 0, 'applied_flag': True}}
+            catalog['observations'].update(marker_noise=marker_info, replaced_marker_count=1)
+            catalog['overlays']['marker_noise_flag'] = True
+            file.write_text(json.dumps(catalog))
+            report.build_report(physical, root / 'report')
+            payload = json.loads((root / 'report' / 'figure_catalog.json').read_text())
+            observed = payload['datasets']['physical:hz']['segment_piece']['observations'][0]
+            self.assertEqual(observed['marker_noise'], marker_info)
+            self.assertEqual(observed['replaced_marker_count'], 1)
+            self.assertIn('id="activity-context"', (root / 'report' / 'segments.html').read_text())
+            legacy = self.make_catalog(root, 'legacy')
+            with self.assertRaisesRegex(ValueError, 'separate reports'):
+                report.build_report([physical, legacy], root / 'mixed_report')
+            for field, value in [('bad_markers', [1]), ('excluded_track_ids', [7]),
+                                 ('noise_sd_ratio', 0), ('seed', -1), ('activity_status', 'unreviewed')]:
+                invalid = copy.deepcopy(catalog)
+                invalid['observations']['marker_noise'][field] = value
+                file.write_text(json.dumps(invalid))
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'marker replacement provenance'):
+                    report.build_report(physical, root / 'invalid_report')
+            invalid = copy.deepcopy(catalog)
+            invalid['observations']['marker_noise']['observation']['playing_status'][0] = 'unknown'
+            file.write_text(json.dumps(invalid))
+            with self.assertRaisesRegex(ValueError, 'marker replacement provenance'):
+                report.build_report(physical, root / 'invalid_report')
+
     def test_provisional_matrix_labels_preserve_provenance_and_review_status(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -275,6 +313,51 @@ class ReportTest(unittest.TestCase):
             file.write_text(json.dumps(catalog))
             with self.assertRaisesRegex(ValueError, 'mean disagrees'):
                 report.build_report(path, root / 'report')
+
+
+    def test_session_comparisons_validate_means_and_default_navigation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = self.make_catalog(root, 'physical')
+            stage = path / 'segment_piece'
+            catalog = json.loads((stage / 'figure_catalog.json').read_text())
+            observations, overlays, means = [], [], []
+            for i, recording in enumerate(['carmenD2-full-R1', 'carmenfullconcert-1']):
+                observation = copy.deepcopy(catalog['observations'])
+                observation.update(recording=recording, frex=[1, 2], component1=[10+i, 30+i], H2=[1+i, 3+i])
+                observations.append(observation)
+                mean = dict(weighting='equal_available_segments', nsegments=1, segment_indices=[1],
+                    frequency_reference='hz', frex=[1, 2], component1=observation['component1'],
+                    H2=observation['H2'], missing_policy='unavailable_segments_not_imputed')
+                overlays.append({**copy.deepcopy(catalog['overlays']), 'recording': recording, 'segment_mean': mean})
+                means.append({**copy.deepcopy(mean), 'recording': recording})
+            comparison = {**copy.deepcopy(catalog['overlays']), 'recording': '', 'ncurves': 2,
+                'labels': ['D2 / R1 | mean of 1 segments', 'Concert 1 | mean of 1 segments'], 'session_means': means}
+            catalog.update(observations=observations, overlays=overlays, session_overlays=[comparison],
+                           segment_palette=[[.05, .4, .28], [.86, .66, .12]])
+            file = stage / 'figure_catalog_session_means.json'
+            file.write_text(json.dumps(catalog))
+            (stage / 'figure_catalog_selection.json').write_text(json.dumps({'catalog': file.name}))
+            result = report.build_report(path, root / 'report')
+            self.assertEqual(result['datasets']['physical:hz']['segment_piece']['session_overlay_pairs'], 1)
+            page = (root / 'report' / 'segments.html').read_text()
+            self.assertIn('id="landscape-view"', page)
+            self.assertIn("params.get('landscapes')==='segments'?'segments':'sessions'", page)
+            self.assertIn('id="segment-legend"', page)
+            self.assertIn('--segment-first:rgb(13,102,71)', page)
+            for change in ['value', 'coverage', 'order', 'piece']:
+                invalid = copy.deepcopy(catalog)
+                if change == 'value':
+                    invalid['session_overlays'][0]['session_means'][0]['component1'][0] += 1
+                elif change == 'coverage':
+                    invalid['session_overlays'][0]['session_means'].pop()
+                elif change == 'order':
+                    invalid['session_overlays'][0]['session_means'].reverse()
+                else:
+                    invalid['session_overlays'] = []
+                file.write_text(json.dumps(invalid))
+                with self.subTest(change=change), self.assertRaisesRegex(ValueError, '[Ss]ession'):
+                    report.build_report(path, root / 'invalid')
 
 
 if __name__ == '__main__':

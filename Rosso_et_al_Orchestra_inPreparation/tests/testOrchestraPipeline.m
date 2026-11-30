@@ -119,7 +119,7 @@ rmdir(fixture.data_path,'s');
 state = execute_pipeline(testCase,fixture,[false false true]);
 verifyFalse(testCase,state.CFG.block3.matrix_labels_flag);
 files = dir(fullfile(state.CFG.block3.output_path,'**','*.png'));
-verifyNumElements(testCase,files,18);
+verifyNumElements(testCase,files,20); % Includes the component-1/H2 session-mean pair.
 metadata = dir(fullfile(state.CFG.block3.output_path,'**','visualization_info.mat'));
 verifyNumElements(testCase,metadata,4);
 saved = load(fullfile(metadata(1).folder,metadata(1).name));

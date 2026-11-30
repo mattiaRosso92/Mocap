@@ -107,15 +107,15 @@ toolbox API.
 ## Versioned releases
 
 `FREQNESS_Mocap_Toolbox/VERSION` and the Python `_version.py` must agree.
-Version **1.0.0** is prepared as the first stable MATLAB/Python release. The
+Version **1.1.0** adds inactive-marker noise replacement in both languages. The
 Python package metadata reads its version automatically from `_version.py`.
 The parity workflow runs Python tests/builds on Linux, macOS and Windows and
 generates fresh MATLAB reference outputs for cross-language regression tests.
 
 To publish after merging the release PR and passing checks:
 
-1. Create a GitHub release with tag `v1.0.0`, targeting the merged `main` commit.
-2. Title it `FREQ-NESS MoCap v1.0.0`; leave **This is a pre-release** unchecked
+1. Create a GitHub release with tag `v1.1.0`, targeting the merged `main` commit.
+2. Title it `FREQ-NESS MoCap v1.1.0`; leave **This is a pre-release** unchecked
    and select **Set as latest release**.
 3. Publish and wait for **Package FREQ-NESS MoCap release** to succeed. It reruns
    validation, checks version/tag agreement, and attaches `FREQNESS_Mocap.zip`,

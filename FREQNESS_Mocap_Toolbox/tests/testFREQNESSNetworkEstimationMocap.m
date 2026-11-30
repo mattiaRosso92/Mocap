@@ -605,6 +605,220 @@ verifyFailureMessage(testCase,@() FREQNESS_NetworkEstimation_Mocap( ...
 end
 
 
+function testEmptyBadMarkersPreserveNumericalResultsAndRNG(testCase)
+
+rng(211);
+data = randn(9,300,2);
+args = {[1 2],25,'fwidth',[.3 .4],'ncomps',3};
+before = rng;
+implicit = FREQNESS_NetworkEstimation_Mocap(data,args{:});
+explicit = FREQNESS_NetworkEstimation_Mocap(data,args{:},'bad_markers',[]);
+verifyEqual(testCase,implicit,explicit);
+verifyEqual(testCase,rng,before);
+verifyFalse(testCase,implicit.bad_marker_info.applied_flag);
+verifyEmpty(testCase,implicit.bad_markers);
+verifyTrue(testCase,all(cellfun(@isempty,implicit.bad_markers_by_participant)));
+verifyEqual(testCase,implicit.bad_marker_info.noise_sd,[0;0]);
+
+end
+
+
+function testBadMarkersMatchExplicitFullLengthNoiseAndPreserveZ(testCase)
+
+rng(223);
+data = randn(9,600);
+data(3:3:end,:) = 0;
+data([1 2 7 8],1:120) = 5*data([1 2 7 8],1:120);
+data(4:5,:) = 100*data(4:5,:)+1000;
+original = data;
+args = {[.5 1.5],25,'fwidth',[.2 .35],'ncomps',4, ...
+    'bad_segments',[1:120 401:600],'interpolate_gaps',false};
+before = rng;
+FREQ = FREQNESS_NetworkEstimation_Mocap(data,args{:}, ...
+    'bad_markers',[2 2],'bad_marker_seed',19);
+verifyEqual(testCase,rng,before);
+verifyEqual(testCase,data,original);
+
+% Independently construct the exact full-input white-noise replacement.
+reference_sd = median(std(data([1 2 7 8],:),0,2));
+stream = RandStream('mt19937ar','Seed',19);
+manual_data = data;
+manual_data(4:5,:) = reference_sd*1e-6*randn(stream,2,600);
+manual = FREQNESS_NetworkEstimation_Mocap(manual_data,args{:});
+verifyNumericalOutputs(testCase,FREQ,manual);
+verifyEqual(testCase,FREQ.bad_markers,2);
+verifyEqual(testCase,FREQ.bad_marker_info.reference_sd,reference_sd);
+verifyEqual(testCase,FREQ.bad_marker_info.noise_sd,reference_sd*1e-6);
+verifyEqual(testCase,FREQ.bad_marker_info.replacement_coordinates,{[4 5]});
+verifyEqual(testCase,FREQ.bad_marker_info.preserved_zero_coordinates,{6});
+verifyEqual(testCase,FREQ.bad_marker_info.preserved_zero_axes,[false;false;true]);
+verifyEqual(testCase,FREQ.bad_segments,[1:120 401:600]);
+verifySize(testCase,FREQ.evals,[9 2]);
+verifySize(testCase,FREQ.evecs,[9 4 2]);
+verifySize(testCase,FREQ.ts,[4 600 2]);
+verifyEqual(testCase,sum(FREQ.evals,1),[100 100],'AbsTol',1e-12);
+
+% Original inactive trajectories cannot influence the replaced analysis.
+data(4:5,:) = 7*data(4:5,:)-300;
+changed = FREQNESS_NetworkEstimation_Mocap(data,args{:}, ...
+    'bad_markers',2,'bad_marker_seed',19);
+verifyNumericalOutputs(testCase,FREQ,changed);
+
+end
+
+
+function testParticipantMarkerMasksUseIndependentNoise(testCase)
+
+rng(227);
+data = randn(9,400,2);
+args = {[1 2],25,'fwidth',[.25 .4],'ncomps',3};
+FREQ = FREQNESS_NetworkEstimation_Mocap(data,args{:}, ...
+    'bad_markers',{2,3},'bad_marker_seed',17,'bad_marker_noise_ratio',.01);
+stream = RandStream('mt19937ar','Seed',17);
+manual_data = data;
+manual_data(4:6,:,1) = .01*median(std(data([1:3 7:9],:,1),0,2))*randn(stream,3,400);
+manual_data(7:9,:,2) = .01*median(std(data(1:6,:,2),0,2))*randn(stream,3,400);
+manual = FREQNESS_NetworkEstimation_Mocap(manual_data,args{:});
+verifyNumericalOutputs(testCase,FREQ,manual);
+verifyEqual(testCase,FREQ.bad_markers,{2;3});
+verifyEqual(testCase,FREQ.bad_markers_by_participant,{2;3});
+verifyEqual(testCase,FREQ.bad_marker_info.replacement_coordinates,{4:6;7:9});
+verifySize(testCase,FREQ.evals,[9 2 2]);
+
+shared = FREQNESS_NetworkEstimation_Mocap(data,args{:},'bad_markers',2);
+expanded = FREQNESS_NetworkEstimation_Mocap(data,args{:},'bad_markers',{2;2});
+verifyNumericalOutputs(testCase,shared,expanded);
+verifyEqual(testCase,shared.bad_markers_by_participant,{2;2});
+
+end
+
+
+function testNoiseSeedsAreReproducibleWithoutGlobalRNGChanges(testCase)
+
+rng(229);
+data = randn(9,300);
+args = {[1 2],25,'fwidth',[.25 .4],'ncomps',3,'bad_markers',2};
+before = rng;
+first = FREQNESS_NetworkEstimation_Mocap(data,args{:},'bad_marker_seed',7);
+same = FREQNESS_NetworkEstimation_Mocap(data,args{:},'bad_marker_seed',7);
+other = FREQNESS_NetworkEstimation_Mocap(data,args{:},'bad_marker_seed',8);
+verifyEqual(testCase,first,same);
+verifyGreaterThan(testCase,max(abs(first.ts(:)-other.ts(:))),0);
+verifyEqual(testCase,rng,before);
+verifyEqual(testCase,first.bad_marker_info.seed,7);
+verifyEqual(testCase,first.bad_marker_info.generator,'mt19937ar');
+
+end
+
+
+function testBadMarkersAreWhiteInSelectedKinematicDomain(testCase)
+
+rng(233);
+data = randn(9,301);
+args = {[1 2],25,'fwidth',[.25 .4],'ncomps',3};
+velocity = diff(data,1,2)*25;
+stream = RandStream('mt19937ar','Seed',5);
+reference_sd = median(std(velocity([1:3 7:9],:),0,2));
+velocity(4:6,:) = 1e-6*reference_sd*randn(stream,3,300);
+methods = {'ged','pca'};
+for methodi = 1:2
+    FREQ = FREQNESS_NetworkEstimation_Mocap(data,args{:}, ...
+        'method',methods{methodi},'kinematics','velocity','bad_markers',2, ...
+        'bad_marker_seed',5,'bad_segments',[1 120]);
+    manual = FREQNESS_NetworkEstimation_Mocap(velocity,args{:}, ...
+        'method',methods{methodi},'bad_segments',[1 119 120]);
+    verifyNumericalOutputs(testCase,FREQ,manual);
+    verifyEqual(testCase,FREQ.bad_marker_info.domain,'velocity');
+    verifyEqual(testCase,FREQ.bad_marker_info.reference_sd,reference_sd);
+    verifyEqual(testCase,FREQ.bad_segments,[1 119 120]);
+    verifyEqual(testCase,FREQ.input_n_samples,301);
+    verifyEqual(testCase,FREQ.sample_offset,.5/25);
+end
+
+end
+
+
+function testInactiveNaNsDoNotExcludeActiveTimeSamples(testCase)
+
+rng(239);
+data = randn(9,360);
+data(4:6,51:300) = NaN;
+args = {2,120,'fwidth',.3,'ncomps',3,'bad_markers',2};
+FREQ = FREQNESS_NetworkEstimation_Mocap(data,args{:},'interpolate_gaps',false);
+verifyEmpty(testCase,FREQ.bad_segments);
+verifyFalse(testCase,FREQ.gap_info.has_detected_gaps);
+verifyEqual(testCase,FREQ.bad_marker_info.ignored_input_nan_count,750);
+
+data(1:3,101:103) = NaN;
+verifyFailureMessage(testCase,@() FREQNESS_NetworkEstimation_Mocap( ...
+    data,args{:},'interpolate_gaps',false), ...
+    ['data contains NaN gaps while interpolate_gaps is false. Enable ' ...
+    'automatic interpolation or preprocess the gaps before estimation.']);
+warning_state = warning('off','FREQNESS:GapInterpolation:MissingDataReconstructed');
+cleanup = onCleanup(@() warning(warning_state));
+FREQ = FREQNESS_NetworkEstimation_Mocap(data,args{:});
+verifyEqual(testCase,FREQ.bad_segments,101:103);
+verifyEqual(testCase,FREQ.gap_info.detected_bad_segments,101:103);
+
+end
+
+
+function testBadMarkerDurationAndIntegerInput(testCase)
+
+rng(241);
+data = int16(round(50*randn(9,400)));
+args = {1,25,'fwidth',.3,'ncomps',3,'bad_markers',2};
+full = FREQNESS_NetworkEstimation_Mocap(data,args{:},'duration',8);
+truncated = FREQNESS_NetworkEstimation_Mocap(double(data(:,1:200)),args{:});
+verifyNumericalOutputs(testCase,full,truncated);
+verifyGreaterThan(testCase,full.bad_marker_info.noise_sd,0);
+verifySize(testCase,full.ts,[3 200]);
+
+end
+
+
+function testBadMarkerValidation(testCase)
+
+data = randn(9,240);
+args = {2,120,'fwidth',.3,'ncomps',2};
+invalid_markers = {0,4,1.5,NaN,Inf,1+1i,true,'2',[1 2;2 3],{1;2}};
+for valuei = 1:numel(invalid_markers)
+    verifyError(testCase,@() FREQNESS_NetworkEstimation_Mocap( ...
+        data,args{:},'bad_markers',invalid_markers{valuei}), ...
+        'FREQNESS:BadMarkers:InvalidIndices');
+end
+verifyError(testCase,@() FREQNESS_NetworkEstimation_Mocap( ...
+    data,args{:},'bad_markers',1:3),'FREQNESS:BadMarkers:AllMarkersExcluded');
+verifyError(testCase,@() FREQNESS_NetworkEstimation_Mocap( ...
+    data(1:8,:),args{:},'bad_markers',1),'FREQNESS:BadMarkers:InvalidCoordinates');
+verifyError(testCase,@() FREQNESS_NetworkEstimation_Mocap( ...
+    zeros(9,240),args{:},'bad_markers',2),'FREQNESS:BadMarkers:NoReferenceVariance');
+invalid_ratios = {0,-1,NaN,Inf,[1e-6 1e-5],1i};
+for valuei = 1:numel(invalid_ratios)
+    verifyError(testCase,@() FREQNESS_NetworkEstimation_Mocap(data,args{:}, ...
+        'bad_markers',2,'bad_marker_noise_ratio',invalid_ratios{valuei}), ...
+        'FREQNESS:BadMarkers:InvalidNoiseRatio');
+end
+invalid_seeds = {-1,.5,2^32,Inf,NaN,[1 2],1i};
+for valuei = 1:numel(invalid_seeds)
+    verifyError(testCase,@() FREQNESS_NetworkEstimation_Mocap(data,args{:}, ...
+        'bad_markers',2,'bad_marker_seed',invalid_seeds{valuei}), ...
+        'FREQNESS:BadMarkers:InvalidSeed');
+end
+
+end
+
+
+function verifyNumericalOutputs(testCase,actual,expected)
+
+fields = {'evals','evecs','pats','ts','frex','fwhm'};
+for fieldi = 1:numel(fields)
+    verifyEqual(testCase,actual.(fields{fieldi}),expected.(fields{fieldi}));
+end
+
+end
+
+
 function outputData = replaceDataValue(inputData,replacementValue)
 
 outputData = inputData;

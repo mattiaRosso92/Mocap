@@ -71,6 +71,44 @@ as `regularisation` and `Fisher`.
 
 ## Numerical conventions
 
+### Inactive markers (v1.1.0)
+
+```python
+FREQ = FREQNESS_NetworkEstimation_Mocap(
+    data, frex, srate, ncomps=4,
+    bad_markers=[[2, 5], []],  # One-based XYZ-marker indices for two participants.
+    bad_marker_noise_ratio=1e-6, bad_marker_seed=0,
+    bad_segments=excluded_input_samples)
+```
+
+A flat vector applies to every participant; nested lists supply one vector
+per participant. `None` or `[]` disables replacement and preserves the existing
+numerical calculations. The general pipeline forwards these settings through
+`FREQNESSPipelineConfig.network`.
+
+Selected markers receive independent Gaussian noise across the complete
+filtering input, after gap handling and optional velocity differentiation,
+before both covariances and component projections. The target SD equals the
+requested ratio times the median positive active-coordinate sample SD over
+the full analyzed input. The default SD ratio is `1e-6` (nominal variance ratio
+`1e-12`). An axis identically zero across all input markers stays zero. Excluded
+NaNs do not remove valid active-marker covariance samples; active gaps retain
+their existing rules. At least one active marker with positive variance is
+required. Input arrays and the global random state are preserved.
+
+`bad_markers`, `bad_markers_by_participant` and `bad_marker_info` record the
+one-based selections, target/reference SDs, seed, preserved axes and ignored
+NaN counts. The local NumPy RandomState MT19937/Box-Muller generator is
+reproducible within Python, but **does not reproduce MATLAB's Gaussian draws
+from the same seed**. Fresh MATLAB-reference tests replay identical unit-noise
+samples to compare estimation, projections and entropy; separate native-stream
+tests check repeatability, independence and full-input replacement. This is a
+stochastic dimensionality-preserving replacement, not channel removal or a
+fractional activity weight. Padded dimensions still affect regularization and
+complete-spectrum normalization.
+
+### Shared conventions
+
 - Data keep MATLAB axis order: coordinates × time × participants. A 2-D input
   represents one participant. XYZ coordinates remain interleaved by marker.
 - `FREQ.evals`: all coordinates × frequencies × participants, independently
@@ -88,7 +126,7 @@ as `regularisation` and `Fisher`.
   widths require explicit `FREQNESS_ComputeLegacyFilterWidths_Mocap` output
   passed as `fwidth`; they are not restored as a default.
 - Eigenvector signs are arbitrary. Parity tests align a vector and its score
-  together, and compare complete subspaces when PCA eigenvalues are tied.
+  together, and compare complete subspaces when GED/PCA eigenvalues are tied or numerically indistinguishable.
 - Gap interpolation preserves observed samples. Reconstructed samples are
   excluded from covariance and phase-space recurrence calculations. Velocity
   exclusion masks include both differences adjacent to each bad position.
@@ -171,22 +209,22 @@ Sample Dance data and comparison figures are intentionally not distributed.
 
 ## Packaging and releases
 
-`../VERSION` and `src/freqness_mocap/_version.py` both specify **1.0.0**;
-the GitHub release tag must be **v1.0.0**. Python package metadata reads
+`../VERSION` and `src/freqness_mocap/_version.py` both specify **1.1.0**;
+the GitHub release tag must be **v1.1.0**. Python package metadata reads
 `_version.py` automatically. From this `python` directory, build locally
 without publishing:
 
 ```sh
 python -m pip install build
 python -m build
-python tools/package_release.py --tag v1.0.0 --output /tmp/FREQNESS_Mocap-1.0.0.zip
+python tools/package_release.py --tag v1.1.0 --output /tmp/FREQNESS_Mocap-1.1.0.zip
 ```
 
 The ZIP uses a short `FREQNESS_Mocap/` root and includes source, docs, notebook,
 tests and third-party notices, not studies, raw data, generated outputs or caches.
 It refuses to overwrite an existing ZIP. A published GitHub release triggers
 parity validation before attaching the ZIP, wheel and source distribution; it
-does not publish to PyPI. Mark v1.0.0 as a stable/latest release, not a prerelease.
+does not publish to PyPI. Mark v1.1.0 as a stable/latest release, not a prerelease.
 The current publish-and-attach workflow requires mutable releases; immutable
 releases require uploading assets to a draft before publishing instead.
 See [THIRD_PARTY.md](THIRD_PARTY.md) and installed
