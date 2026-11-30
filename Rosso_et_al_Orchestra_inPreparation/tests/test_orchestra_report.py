@@ -1,0 +1,281 @@
+"""Verify that explorer selections route to actual independent estimates."""
+import importlib.util
+import copy
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+MODULE = Path(__file__).resolve().parents[1] / 'build_orchestra_report.py'
+spec = importlib.util.spec_from_file_location('orchestra_report', MODULE)
+report = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(report)
+
+
+class ReportTest(unittest.TestCase):
+    def make_catalog(self, root, calibration, context='cropped_segment'):
+        path = root / calibration / '03_Visualization' / 'magnitude'
+        stage = path / 'segment_piece'
+        stage.mkdir(parents=True)
+        files = []
+        for name in ['matrix', 'activation', 'xy_norm', 'leading', 'h2']:
+            p = stage / (name + '.png')
+            p.write_bytes(b'fixture')
+            files.append(str(p))
+        settings = {'filter_width_calibration': calibration, 'color_first': [1, 0, 0],
+                    'color_last': [0, 0.5, 1], 'color_concert': [0.5, 0, 1]}
+        observation = {'piece': 'carmen', 'recording': 'carmenD2-full-R1',
+            'recording_label': 'D2 / R1', 'segment_index': 1, 'segment_label': 'Start',
+            'ntracks': 2, 'npnts': 500, 'srate': 25, 'srate_confirmed': True,
+            'timing_provenance': {'srate_confirmation_source': 'user'},
+            'filter_width_calibration': calibration, 'peak_frequency': 2,
+            'peak_value': 30, 'boundary_peak': False, 'peak_tie_count': 1,
+            'figure_files': files[:3], 'figure_roles': ['matrix', 'activation', 'xy_norm']}
+        overlay = {'piece': 'carmen', 'recording': observation['recording'],
+            'title': 'Carmen', 'labels': 'Start', 'ncurves': 1, 'figure_files': files[3:]}
+        catalog = {'settings': settings, 'observations': observation, 'overlays': overlay}
+        if context == 'continuous_recording':
+            catalog['filter_context'] = context
+            observation.update(filter_context=context, covariance_n_samples=500,
+                covariance_duration_s=20, filter_context_n_samples=5000, filter_context_duration_s=200)
+        (stage / 'figure_catalog.json').write_text(json.dumps(catalog))
+        return path
+
+    def test_continuous_defaults_and_retains_distinct_crop_and_full_results(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            paths = []
+            for calibration in ['physical', 'legacy']:
+                cropped = self.make_catalog(root / 'cropped', calibration)
+                continuous = self.make_catalog(root / 'continuous', calibration, 'continuous_recording')
+                paths.extend([cropped, continuous])
+                full = cropped / 'full_piece'
+                full.mkdir()
+                catalog = json.loads((cropped / 'segment_piece' / 'figure_catalog.json').read_text())
+                catalog['filter_context'] = 'full_recording'
+                catalog['observations'].update(segment_label='', segment_index=0, npnts=5000)
+                (full / 'figure_catalog.json').write_text(json.dumps(catalog))
+            result = report.build_report(paths, root / 'report')
+            self.assertEqual(result['default_filter_context'], 'continuous_recording')
+            self.assertEqual(result['filter_contexts'], ['continuous_recording', 'cropped_segment'])
+            payload = json.loads((root / 'report' / 'figure_catalog.json').read_text())
+            for calibration in ['physical', 'legacy']:
+                base = payload['datasets'][calibration+':hz']
+                continuous = payload['datasets'][calibration+':hz:continuous_recording']
+                self.assertEqual(set(base), {'full_piece', 'segment_piece'})
+                self.assertEqual(set(continuous), {'segment_piece'})
+                old = base['segment_piece']['observations'][0]
+                new = continuous['segment_piece']['observations'][0]
+                self.assertNotEqual(old['figures']['matrix'], new['figures']['matrix'])
+                self.assertEqual(new['npnts'], 500)
+                self.assertEqual(new['covariance_n_samples'], 500)
+                self.assertEqual(new['filter_context_n_samples'], 5000)
+                self.assertEqual(base['full_piece']['observations'][0]['npnts'], 5000)
+            page = (root / 'report' / 'segments.html').read_text()
+            self.assertLess(page.index('id="filter-context"'), page.index('<nav>'))
+            self.assertIn('context:context.value', page)
+            self.assertIn("context.disabled=stage==='full_piece'", page)
+            self.assertIn("reference.disabled=stage==='full_piece'", page)
+            self.assertIn("fullBase=DATA.datasets[calibration.value+':hz']", page)
+            self.assertIn("reference.value=stage==='full_piece'?'hz'", page)
+
+    def test_context_and_duration_mismatch_cannot_be_published(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = self.make_catalog(root, 'physical', 'continuous_recording')
+            file = path / 'segment_piece' / 'figure_catalog.json'
+            original = file.read_text()
+            for field, value in [('filter_context', 'cropped_segment'),
+                                 ('covariance_n_samples', 6000),
+                                 ('filter_context_duration_s', 20),
+                                 ('covariance_duration_s', float('nan'))]:
+                catalog = json.loads(original)
+                catalog['observations'][field] = value
+                file.write_text(json.dumps(catalog))
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    report.build_report(path, root / 'report')
+            catalog = json.loads(original)
+            del catalog['observations']['filter_context']
+            file.write_text(json.dumps(catalog))
+            with self.assertRaisesRegex(ValueError, 'filter context disagrees'):
+                report.build_report(path, root / 'report')
+            catalog['filter_context'] = 'unknown'
+            file.write_text(json.dumps(catalog))
+            with self.assertRaisesRegex(ValueError, 'Invalid filter context'):
+                report.build_report(path, root / 'report')
+
+    def test_continuous_only_catalog_retains_frequency_reference(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = self.make_catalog(root, 'physical', 'continuous_recording')
+            result = report.build_report(path, root / 'report')
+            self.assertEqual(result['frequency_references'], ['hz'])
+            self.assertEqual(result['default_filter_context'], 'continuous_recording')
+            payload = json.loads((root / 'report' / 'figure_catalog.json').read_text())
+            self.assertNotIn('physical:hz', payload['datasets'])
+
+    def test_independent_calibrations_and_magnitude_roles(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            legacy = self.make_catalog(root, 'legacy')
+            physical = self.make_catalog(root, 'physical')
+            output = root / 'report'
+            result = report.build_report([legacy, physical], output)
+            self.assertEqual(result['default_calibration'], 'physical')
+            self.assertEqual(result['original_figures'], 10)
+            catalog = json.loads((output / 'figure_catalog.json').read_text())
+            for calibration in ['legacy', 'physical']:
+                observed = catalog['datasets'][calibration+':hz']['segment_piece']['observations'][0]
+                self.assertEqual(observed['filter_width_calibration'], calibration)
+                self.assertEqual(set(observed['figures']), {'matrix', 'activation', 'xy_norm'})
+                self.assertIn('/'+calibration+'/', observed['figures']['xy_norm'])
+            page = (output / 'segments.html').read_text()
+            self.assertLess(page.index('id="calibration"'), page.index('<nav>'))
+            self.assertIn('data-kind="xy_norm"', page)
+            self.assertIn('history.replaceState', page)
+            self.assertIn('disabled>Frequency / beat', page)
+
+    def test_reject_duplicate_calibration_catalog(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            physical = self.make_catalog(root, 'physical')
+            with self.assertRaisesRegex(ValueError, 'Duplicate catalog'):
+                report.build_report([physical, physical], root / 'report')
+
+    def test_provisional_matrix_labels_preserve_provenance_and_review_status(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            physical = self.make_catalog(root, 'physical')
+            file = physical / 'segment_piece' / 'figure_catalog.json'
+            catalog = json.loads(file.read_text())
+            label_info = {'status': 'provisional', 'track_ids': [3, 13],
+                'labels': ['Track_3 | ViolinA_1', 'Track_13 | ViolinA_11'],
+                'source_file': '64track-deeplabcut-carmen.csv',
+                'source_sha256': 'fixture-source', 'mapping_sha256': 'fixture-map',
+                'review_required': 'Peter Keller visual inspection'}
+            catalog['observations']['matrix_labels'] = label_info
+            catalog['matrix_label_settings'] = {'source_origin': 'Carmen demo headers',
+                'source_headers': ['03ViolinA_1.x', '13ViolinA_11.x']}
+            file.write_text(json.dumps(catalog))
+            report.build_report(physical, root / 'report')
+            published = json.loads((root / 'report' / 'figure_catalog.json').read_text())
+            observed = published['datasets']['physical:hz']['segment_piece']['observations'][0]
+            self.assertEqual(observed['matrix_labels'], label_info)
+            self.assertEqual(observed['matrix_label_status'], 'provisional')
+            self.assertEqual(published['datasets']['physical:hz']['segment_piece']['matrix_label_settings'],
+                             catalog['matrix_label_settings'])
+            page = (root / 'report' / 'segments.html').read_text()
+            self.assertIn('Peter Keller visual inspection', page)
+            self.assertIn('id="label-context"', page)
+            self.assertNotIn('fixture-source', page)  # Full provenance stays in the catalog.
+            catalog['observations']['matrix_labels']['labels'].pop()
+            file.write_text(json.dumps(catalog))
+            with self.assertRaisesRegex(ValueError, 'Invalid provisional matrix-label'):
+                report.build_report(physical, root / 'report')
+
+    def test_reject_mislabeled_results(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            physical = self.make_catalog(root, 'physical')
+            file = physical / 'segment_piece' / 'figure_catalog.json'
+            catalog = json.loads(file.read_text())
+            catalog['observations']['filter_width_calibration'] = 'legacy'
+            file.write_text(json.dumps(catalog))
+            with self.assertRaisesRegex(ValueError, 'disagrees'):
+                report.build_report(physical, root / 'report')
+
+    def test_beat_reference_is_separate_and_requires_matching_metadata(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            hz = self.make_catalog(root / 'hz', 'physical')
+            beat = self.make_catalog(root / 'beat', 'physical')
+            file = beat / 'segment_piece' / 'figure_catalog.json'
+            catalog = json.loads(file.read_text())
+            catalog['settings']['frequency_reference'] = 'beat'
+            catalog['observations'].update(frequency_reference='beat', beat_frex=2,
+                peak_frequency_normalized=1, spatial_display={'signed_weights': [-4, 5]})
+            file.write_text(json.dumps(catalog))
+            result = report.build_report([hz, beat], root / 'report')
+            self.assertEqual(result['frequency_references'], ['hz', 'beat'])
+            self.assertEqual(result['default_segment_reference'], 'beat')
+            page = (root / 'report' / 'segments.html').read_text()
+            self.assertIn('value="beat" >Frequency / beat (reviewed)', page)
+            self.assertNotIn('signed_weights', page)
+            full_catalog = json.loads((root / 'report' / 'figure_catalog.json').read_text())
+            self.assertIn('spatial_display', full_catalog['datasets']['physical:beat']['segment_piece']['observations'][0])
+            catalog['observations']['frequency_reference'] = 'hz'
+            file.write_text(json.dumps(catalog))
+            with self.assertRaisesRegex(ValueError, 'frequency reference disagrees'):
+                report.build_report([hz, beat], root / 'report')
+
+    def test_provisional_reference_retains_unverified_candidate(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = self.make_catalog(root, 'physical')
+            file = path / 'segment_piece' / 'figure_catalog.json'
+            catalog = json.loads(file.read_text())
+            catalog['settings'].update(frequency_reference='beat', normalization_status='provisional',
+                                      tempo_policy='provisional_whole_wav')
+            catalog['observations'].update(frequency_reference='beat', beat_frex=2,
+                normalization_status='provisional', peak_frequency_normalized=1,
+                tempo_provenance={'normalization_status': 'provisional',
+                    'tempo_policy': 'provisional_whole_wav', 'selected_bpm': 120,
+                    'manual_review_required': True, 'audio_alignment_status': 'unresolved',
+                    'observation': {'status': 'needs_review', 'eligible_flag': False,
+                                    'whole_primary_bpm': 120}})
+            file.write_text(json.dumps(catalog))
+            result = report.build_report(path, root / 'report')
+            self.assertEqual(result['frequency_references'], ['beat_provisional'])
+            self.assertEqual(result['default_segment_reference'], 'beat_provisional')
+            page = (root / 'report' / 'segments.html').read_text()
+            self.assertIn('value="beat_provisional" >Frequency / beat — PROVISIONAL', page)
+            self.assertIn('value="beat" disabled>Frequency / beat (reviewed)', page)
+            self.assertIn('alignment are UNVERIFIED', page)
+            payload = json.loads((root / 'report' / 'figure_catalog.json').read_text())
+            obs = payload['datasets']['physical:beat_provisional']['segment_piece']['observations'][0]
+            self.assertFalse(obs['tempo_provenance']['observation']['eligible_flag'])
+            for field, value in [('selected_bpm', 60), ('manual_review_required', False)]:
+                invalid = copy.deepcopy(catalog)
+                invalid['observations']['tempo_provenance'][field] = value
+                file.write_text(json.dumps(invalid))
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'provisional candidate'):
+                    report.build_report(path, root / 'report')
+
+    def test_mean_catalog_is_preferred_and_matches_equal_weight_curves(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = self.make_catalog(root, 'physical')
+            original = path / 'segment_piece' / 'figure_catalog.json'
+            old_bytes = original.read_bytes()
+            catalog = json.loads(old_bytes)
+            first = catalog['observations']
+            first.update(frex=[1, 2], component1=[10, 30], H2=[1, 3])
+            second = copy.deepcopy(first)
+            second.update(segment_index=2, segment_label='A', npnts=1500,
+                          component1=[30, 50], H2=[3, 5])
+            catalog['observations'] = [first, second]
+            catalog['overlays'].update(ncurves=2, labels=['Start', 'A'], segment_mean={
+                'weighting': 'equal_available_segments', 'nsegments': 2,
+                'frequency_reference': 'hz', 'frex': [1, 2],
+                'component1': [20, 40], 'H2': [2, 4]})
+            file = path / 'segment_piece' / 'figure_catalog_segment_mean.json'
+            file.write_text(json.dumps(catalog))
+            report.build_report(path, root / 'report')
+            payload = json.loads((root / 'report' / 'figure_catalog.json').read_text())
+            overlay = payload['datasets']['physical:hz']['segment_piece']['overlays'][0]
+            self.assertEqual(overlay['mean_nsegments'], 2)
+            self.assertEqual(original.read_bytes(), old_bytes)
+            selection = path / 'segment_piece' / 'figure_catalog_selection.json'
+            selection.write_text(json.dumps({'catalog': 'figure_catalog.json'}))
+            report.build_report(path, root / 'report')
+            selected = json.loads((root / 'report' / 'figure_catalog.json').read_text())
+            self.assertNotIn('mean_nsegments', selected['datasets']['physical:hz']['segment_piece']['overlays'][0])
+            selection.write_text(json.dumps({'catalog': 'figure_catalog_segment_mean.json'}))
+            catalog['overlays']['segment_mean']['component1'][0] = 25  # Duration weighting is wrong here.
+            file.write_text(json.dumps(catalog))
+            with self.assertRaisesRegex(ValueError, 'mean disagrees'):
+                report.build_report(path, root / 'report')
+
+
+if __name__ == '__main__':
+    unittest.main()
