@@ -30,12 +30,16 @@ class FREQNESSResult:
     kinematics: str
     input_n_samples: int
     sample_offset: float
+    bad_markers: np.ndarray | list | None = None
+    bad_markers_by_participant: list | None = None
+    bad_marker_info: Struct | None = None
 
 
 def FREQNESS_NetworkEstimation_Mocap(data, frex, srate, *, method="ged", kinematics="position",
                                    duration=None, fwidth=None, filter="logarithmic", regularisation=.01,
                                    ncomps=30, bad_segments=None, interpolate_gaps=True,
-                                   maximum_interpolated_gap=.05, maximum_reconstructed_gap=None):
+                                   maximum_interpolated_gap=.05, maximum_reconstructed_gap=None,
+                                   bad_markers=None, bad_marker_noise_ratio=1e-6, bad_marker_seed=0):
     """Estimate GED (default) or narrowband PCA from XYZ x time x participants.
 
     frex is shared or [nFrex x nParticipants]. All eigenvalues are retained and
@@ -44,6 +48,16 @@ def FREQNESS_NetworkEstimation_Mocap(data, frex, srate, *, method="ged", kinemat
     Optional velocity is diff(positions)*srate, with midpoint timing and
     exclusions propagated to both intervals touching a bad position sample.
     Explicit sample indices remain one-based, as in the brain Python package.
+
+    bad_markers contains one-based physical XYZ-marker indices: a flat vector
+    applies to all participants; nested lists supply one vector per participant.
+    Selected traces become independent Gaussian noise over the full filtering
+    input AFTER gap handling and optional differentiation. Unmeasured axes that
+    are zero across all markers stay zero. Noise SD is bad_marker_noise_ratio
+    times the median positive active-coordinate SD (ddof=1, full input).
+    A local RandomState MT19937 stream leaves global RNG state unchanged.
+    Seeds reproduce Python draws; MATLAB's normal transform gives different
+    draws for the same seed. All dimensions and the default calculations remain.
     """
     data = array(data, "data", finite=False, ndim=3)
     if data.ndim < 2 or np.isinf(data).any():
@@ -69,6 +83,57 @@ def FREQNESS_NetworkEstimation_Mocap(data, frex, srate, *, method="ged", kinemat
         raise ValueError("Requested duration is outside the input sample range")
     supplied_bad = sample_indices(bad_segments, nsamples)
     values = data[:, :nsamples, :]
+    ncoords, _, nsubs = values.shape
+    participant_specific = isinstance(bad_markers, (list, tuple)) and any(
+        isinstance(x, (list, tuple, np.ndarray)) for x in bad_markers)
+    if participant_specific and len(bad_markers) != nsubs:
+        raise ValueError("bad_markers must supply one index vector per participant")
+    marker_lists = bad_markers if participant_specific else [bad_markers] * nsubs
+    bad_markers_by_sub = []
+    for this_bad in marker_lists:
+        indices = np.asarray([] if this_bad is None else this_bad)
+        if (indices.dtype.kind not in 'ifu' or indices.ndim > 2
+                or (indices.size and indices.ndim == 2 and min(indices.shape) > 1)
+                or not np.isfinite(indices).all() or np.any(indices != np.floor(indices))):
+            raise ValueError("bad_markers must contain finite integer physical marker indices")
+        if indices.size and ncoords % 3:
+            raise ValueError("bad_markers requires XYZ triples: coordinate count must be divisible by three")
+        if np.any((indices < 1) | (indices > ncoords / 3)):
+            raise ValueError("bad_markers indices must lie between 1 and the number of physical markers")
+        indices = np.unique(indices.astype(int))
+        if indices.size and indices.size == ncoords / 3:
+            raise ValueError("At least one active marker is required for the noise reference scale")
+        bad_markers_by_sub.append(indices)
+    if np.asarray(bad_marker_noise_ratio).dtype.kind not in 'ifu':
+        raise ValueError("bad_marker_noise_ratio must be one positive finite SD ratio")
+    noise_ratio = scalar(bad_marker_noise_ratio, "bad_marker_noise_ratio")
+    if np.asarray(bad_marker_seed).dtype.kind not in 'ifu':
+        raise ValueError("bad_marker_seed must be one integer from 0 to 2^32-1")
+    noise_seed = scalar(bad_marker_seed, "bad_marker_seed", integer=True, strict=False)
+    if noise_seed > 2**32 - 1:
+        raise ValueError("bad_marker_seed must be one integer from 0 to 2^32-1")
+    bad_marker_flag = any(x.size for x in bad_markers_by_sub)
+    bad_marker_info = Struct(version=1, policy="independent_white_noise",
+        applied_flag=bad_marker_flag, noise_sd_ratio=noise_ratio, seed=noise_seed,
+        generator="numpy_randomstate_mt19937_box_muller", domain=kinematics,
+        scope="complete_filtering_input", reference_rule="median_positive_active_coordinate_full_input_sd",
+        reference_sd=np.full(nsubs, np.nan), noise_sd=np.zeros(nsubs),
+        replacement_coordinates=[np.empty(0, dtype=int) for _ in range(nsubs)],
+        preserved_zero_coordinates=[np.empty(0, dtype=int) for _ in range(nsubs)],
+        preserved_zero_axes=np.zeros((3, nsubs), dtype=bool), ignored_input_nan_count=np.zeros(nsubs, dtype=int))
+    if bad_marker_flag:
+        values = values.copy()
+        for subi, this_bad in enumerate(bad_markers_by_sub):
+            if not this_bad.size:
+                continue
+            idx_bad = (3 * (this_bad[:, None] - 1) + np.arange(3)).reshape(-1)
+            for axi in range(3):
+                bad_marker_info.preserved_zero_axes[axi, subi] = np.all(values[axi::3, :, subi] == 0)
+            mask_zero = bad_marker_info.preserved_zero_axes[idx_bad % 3, subi]
+            bad_marker_info.replacement_coordinates[subi] = idx_bad[~mask_zero] + 1
+            bad_marker_info.preserved_zero_coordinates[subi] = idx_bad[mask_zero] + 1
+            bad_marker_info.ignored_input_nan_count[subi] = np.isnan(values[idx_bad, :, subi]).sum()
+            values[idx_bad, :, subi] = 0  # Inactive NaNs must not exclude active-marker samples.
     if not interpolate_gaps and np.isnan(values).any():
         raise ValueError("NaN gaps require interpolate_gaps=True")
     values, detected_bad, gap_info = FREQNESS_InterpolateGaps_Mocap(
@@ -97,6 +162,25 @@ def FREQNESS_NetworkEstimation_Mocap(data, frex, srate, *, method="ged", kinemat
     good = np.setdiff1d(np.arange(values.shape[1]), bad - 1)
     if good.size < 2:
         raise ValueError("Fewer than two samples remain for covariance estimation")
+    if bad_marker_flag:
+        noise_stream = np.random.RandomState(noise_seed)
+        for subi, this_bad in enumerate(bad_markers_by_sub):
+            if not this_bad.size:
+                continue
+            idx_bad = (3 * (this_bad[:, None] - 1) + np.arange(3)).reshape(-1)
+            idx_active = np.setdiff1d(np.arange(ncoords), idx_bad)
+            active_sd = values[idx_active, :, subi].std(axis=1, ddof=1)
+            if not np.isfinite(active_sd).all() or not np.any(active_sd > 0):
+                raise ValueError(f"Participant {subi + 1} needs positive finite active-coordinate SD for noise scaling")
+            reference_sd = np.median(active_sd[active_sd > 0])
+            noise_sd = noise_ratio * reference_sd
+            if not np.isfinite(noise_sd) or noise_sd <= 0:
+                raise ValueError(f"Participant {subi + 1} has an underflowed or non-finite replacement noise SD")
+            idx_replace = bad_marker_info.replacement_coordinates[subi] - 1
+            # Draw in time-major order, like MATLAB's column-major [coordinates x time] allocation.
+            values[idx_replace, :, subi] = noise_sd * noise_stream.standard_normal((values.shape[1], idx_replace.size)).T
+            bad_marker_info.reference_sd[subi] = reference_sd
+            bad_marker_info.noise_sd[subi] = noise_sd
     frex = array(frex, "frex", ndim=2)
     if np.any((frex <= 0) | (frex >= srate / 2)):
         raise ValueError("frex must be positive and below Nyquist")
@@ -151,4 +235,6 @@ def FREQNESS_NetworkEstimation_Mocap(data, frex, srate, *, method="ged", kinemat
             ts[:, :, frexi, subi] = vectors.T @ broadData
     return FREQNESSResult(evals, evecs, pats, ts, frex, widths, srate, ntime / srate,
                          bad, bad_by_sub, gap_info, regularisation, method, kinematics,
-                         nsamples, sample_offset)
+                         nsamples, sample_offset,
+                         bad_markers_by_sub if participant_specific else bad_markers_by_sub[0],
+                         bad_markers_by_sub, bad_marker_info)

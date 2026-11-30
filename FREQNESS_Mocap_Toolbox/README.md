@@ -8,7 +8,7 @@ belong in the study directories at the repository root.
 
 **[Download the latest MATLAB/Python toolbox](https://github.com/mattiaRosso92/Mocap/releases/latest/download/FREQNESS_Mocap.zip)**
 
-Version **1.0.0** shares one version number and release tag across MATLAB and
+Version **1.1.0** shares one version number and release tag across MATLAB and
 Python. The archive extracts to `FREQNESS_Mocap`; the equivalent directory in a
 Git clone is `FREQNESS_Mocap_Toolbox`. Study pipelines and data are not bundled.
 
@@ -122,7 +122,7 @@ uses method-aware landscape labels and supports static velocity-derived
 patterns. Positional animation rejects velocity-derived outputs: it does not
 silently integrate velocity or add it to positional marker coordinates.
 
-### Inactive markers: dimensionality-preserving noise replacement (MATLAB)
+### Inactive markers: dimensionality-preserving noise replacement (MATLAB and Python)
 
 ```matlab
 FREQ = FREQNESS_NetworkEstimation_Mocap(data,frex,srate, ...
@@ -161,7 +161,24 @@ and PCA use the replacement input for component projections as well as
 estimation. This is not channel removal or zero weighting: padded dimensions
 still participate in regularization, complete-spectrum percentages and H2.
 It does not infer inactivity or accept fractional playing-status weights.
-This option is currently implemented in MATLAB only.
+Python exposes the same options and one-based physical-marker indices:
+
+```python
+FREQ = FREQNESS_NetworkEstimation_Mocap(
+    data, frex, srate, bad_markers=[2, 5],
+    bad_marker_noise_ratio=1e-6, bad_marker_seed=0)
+# Per participant: bad_markers=[[2], [], [5]]
+```
+
+Flat Python vectors apply to all participants; nested lists replace MATLAB
+cell vectors. Both implementations preserve dimensions, exclusions, zero axes
+and default estimates. Python records its local RandomState MT19937/Box-Muller
+generator in the same provenance structure. **The same seed gives different
+Gaussian draws in MATLAB and Python** because their normal transforms differ.
+Seeds reproduce results within each implementation; cross-language numerical
+parity tests use identical replacement samples and also check each runtime's
+native replacement behavior. Tiny noise is not guaranteed to make padded
+components negligible in a generalized variance ratio.
 
 ### Temporal coordination
 

@@ -57,6 +57,62 @@ def test_network(ref, name, options):
     assert_allclose(actual.evals.sum(axis=0), 100, atol=1e-12)
 
 
+@pytest.mark.parametrize('case_index',range(8))
+def test_bad_markers_with_identical_matlab_noise(ref,monkeypatch,case_index):
+    case = ref['marker_cases'][case_index]
+    expected = case['estimate']
+    class ReplayMatlabNoise:
+        def __init__(self,seed):
+            assert seed==17
+            self.draws=iter(case['unit_noise'])
+        def standard_normal(self,size):
+            draw=np.asarray(next(self.draws)).T
+            assert draw.shape==size
+            return draw
+    # Only the native Gaussian draw is replaced. The actual Python estimator
+    # performs marker validation, gap handling, scaling, filtering and GED/PCA.
+    monkeypatch.setattr(np.random,'RandomState',ReplayMatlabNoise)
+    actual = FREQNESS_NetworkEstimation_Mocap(ref['marker_data'],ref['marker_frex'],50,
+        ncomps=9,duration=8,method=case['method'],kinematics=case['kinematics'],
+        bad_markers=[[3],[2,3]],bad_marker_seed=17,bad_marker_noise_ratio=case['noise_ratio'],
+        bad_segments=ref['marker_bad_segments'])
+    for field in ['evals','frex','fwhm','bad_segments','sample_offset','duration','input_n_samples']:
+        assert_allclose(np.asarray(getattr(actual,field)).ravel(),np.asarray(expected[field]).ravel(),
+                        rtol=2e-7,atol=2e-8,err_msg=field)
+    # Tiny-noise and zero-axis modes can be numerically tied in GED as well
+    # as PCA. Retain the entire basis so no compared cluster is truncated.
+    # Align each invariant subspace once; use that same rotation for scores
+    # and signed patterns. Never choose independent flips for these outputs.
+    for subi in range(2):
+        for frexi in range(3):
+            eigenvalues=expected['evals'][:,frexi,subi]
+            clusters=np.split(np.arange(9),np.flatnonzero(abs(np.diff(eigenvalues))>1e-8*max(eigenvalues))+1)
+            for cluster in clusters:
+                a=actual.evecs[:,cluster,frexi,subi]; b=expected['evecs'][:,cluster,frexi,subi]
+                rotation=np.linalg.lstsq(a,b,rcond=None)[0]
+                assert_allclose(rotation.T@rotation,np.eye(len(cluster)),rtol=2e-7,atol=2e-8)
+                assert_allclose(a@rotation,b,rtol=2e-7,atol=2e-8)
+                assert_allclose(rotation.T@actual.ts[cluster,:,frexi,subi],
+                                expected['ts'][cluster,:,frexi,subi],rtol=2e-7,atol=2e-8)
+                pa=actual.pats[:,cluster,frexi,subi]; pb=expected['pats'][:,cluster,frexi,subi]
+                raw_a=pa*np.sign(np.sum(a*pa,axis=0)); raw_b=pb*np.sign(np.sum(b*pb,axis=0))
+                assert_allclose(raw_a@rotation,raw_b,rtol=2e-7,atol=2e-8)
+    info=actual.bad_marker_info;target=expected['bad_marker_info']
+    for field in ['reference_sd','noise_sd','preserved_zero_axes','ignored_input_nan_count']:
+        assert_allclose(np.asarray(getattr(info,field)).ravel(),np.asarray(target[field]).ravel(),
+                        rtol=1e-12,atol=1e-14,err_msg=field)
+    for field in ['policy','domain','scope','reference_rule','seed','noise_sd_ratio','applied_flag']:
+        assert getattr(info,field)==target[field]
+    for field in ['replacement_coordinates','preserved_zero_coordinates']:
+        for a,b in zip(getattr(info,field),target[field]):
+            assert_array_equal(np.asarray(a).ravel(),np.asarray(b).ravel())
+    for a,b in zip(actual.bad_markers_by_participant,expected['bad_markers_by_participant']):
+        assert_array_equal(np.asarray(a).ravel(),np.asarray(b).ravel())
+    H2,ED=FREQNESS_EffectDim_Mocap(actual,figure=False)
+    assert_allclose(H2,case['H2'],rtol=2e-7,atol=2e-8)
+    assert_allclose(ED,case['ED'],rtol=2e-7,atol=2e-8)
+
+
 def test_downstream(ref):
     H2, ED = FREQNESS_EffectDim_Mocap(ref["ged"], figure=False)
     assert_allclose(H2, ref["H2"], atol=1e-13)

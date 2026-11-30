@@ -62,6 +62,104 @@ def test_gaps_and_boundary(data):
     assert filled[0,0,0]==values[0,1,0]
 
 
+@pytest.mark.parametrize('method',['ged','pca'])
+@pytest.mark.parametrize('kinematics',['position','velocity'])
+def test_bad_markers_match_explicit_full_input_replacement(data,method,kinematics):
+    original = data.copy()
+    options = dict(ncomps=3,method=method,kinematics=kinematics,duration=4,
+                   bad_segments=list(range(1,61))+list(range(151,201)))
+    result = FREQNESS_NetworkEstimation_Mocap(data,[1,2],50,bad_markers=[2],
+        bad_marker_seed=17,bad_marker_noise_ratio=.01,**options)
+    values = data[:,:200,:].copy()
+    if kinematics=='velocity': values=np.diff(values,axis=1)*50
+    stream = np.random.RandomState(17)
+    for subi in range(2):
+        scale = np.median(values[:3,:,subi].std(axis=1,ddof=1))
+        assert_allclose(result.bad_marker_info.reference_sd[subi],scale)
+        values[3:,:,subi]=.01*scale*stream.standard_normal((values.shape[1],3)).T
+        assert_array_equal(result.bad_marker_info.replacement_coordinates[subi],[4,5,6])
+    # These are already in the selected domain; use position mode to avoid
+    # differentiating the replacement a second time. Exclusions are OUTPUT indices.
+    expected = FREQNESS_NetworkEstimation_Mocap(values,[1,2],50,ncomps=3,
+        method=method,bad_segments=result.bad_segments)
+    for field in ['evals','evecs','pats','ts']:
+        assert_array_equal(getattr(result,field),getattr(expected,field))
+    assert result.evals.shape==(6,2,2)
+    assert_array_equal(result.bad_markers,[2])
+    assert_array_equal(data,original)
+
+
+def test_bad_markers_rng_planar_nan_and_participant_contract(data):
+    values = data.copy();values[2::3,:,0]=0;values[3:5,:,0]=np.nan
+    original = values.copy();state = np.random.get_state()
+    options = dict(ncomps=2,bad_markers=[[2],[]],interpolate_gaps=False)
+    first = FREQNESS_NetworkEstimation_Mocap(values,[1,2],50,**options)
+    second = FREQNESS_NetworkEstimation_Mocap(values,[1,2],50,**options)
+    assert_array_equal(first.ts,second.ts)
+    after = np.random.get_state()
+    assert after[0]==state[0] and after[2:]==state[2:]
+    assert_array_equal(after[1],state[1])
+    assert_array_equal(values,original)
+    assert_array_equal(first.bad_segments,[])
+    assert_array_equal(first.bad_marker_info.preserved_zero_axes[:,0],[False,False,True])
+    assert_array_equal(first.bad_marker_info.replacement_coordinates[0],[4,5])
+    assert_array_equal(first.bad_marker_info.preserved_zero_coordinates[0],[6])
+    assert_array_equal(first.bad_marker_info.ignored_input_nan_count,[480,0])
+    assert np.isnan(first.bad_marker_info.reference_sd[1])
+    assert not first.bad_markers_by_participant[1].size
+    # With all components, recover the broadband input, including actual noise.
+    all_components = FREQNESS_NetworkEstimation_Mocap(values,[1],50,**{**options,'ncomps':6})
+    recovered = np.linalg.solve(all_components.evecs[:,:,0,0].T,all_components.ts[:,:,0,0])
+    assert_allclose(recovered[2::3],0,atol=1e-12)
+    assert_allclose(recovered[:2],data[:2,:,0],atol=1e-12)
+    target = all_components.bad_marker_info.noise_sd[0]
+    assert_allclose(recovered[3:5].std(axis=1,ddof=1),target,rtol=.2)
+    assert abs(np.corrcoef(recovered[3:5])[0,1]) < .2
+    changed = FREQNESS_NetworkEstimation_Mocap(values,[1],50,**{**options,'ncomps':6},bad_marker_seed=1)
+    changed_noise = np.linalg.solve(changed.evecs[:,:,0,0].T,changed.ts[:,:,0,0])[3:5]
+    assert not np.array_equal(recovered[3:5],changed_noise)
+    values[0,50,0]=np.nan  # Active gaps retain the usual policy.
+    with pytest.raises(ValueError,match='NaN gaps'):
+        FREQNESS_NetworkEstimation_Mocap(values,[1],50,**options)
+
+
+@pytest.mark.parametrize('option,value',[
+    ('bad_markers',[0]),('bad_markers',[3]),('bad_markers',[1.5]),
+    ('bad_markers',[1,2]),('bad_markers',[np.nan]),('bad_markers',[np.inf]),
+    ('bad_markers',[True]),('bad_markers',['2']),('bad_markers',[[2]]),
+    ('bad_markers',np.ones((2,2))),('bad_markers',[1+1j]),
+    ('bad_marker_noise_ratio',0),('bad_marker_noise_ratio',-1),
+    ('bad_marker_noise_ratio',np.nan),('bad_marker_noise_ratio',True),
+    ('bad_marker_seed',-1),('bad_marker_seed',2**32),('bad_marker_seed',.5),
+    ('bad_marker_seed',np.inf),('bad_marker_seed',True)])
+def test_bad_marker_validation(data,option,value):
+    with pytest.raises(ValueError):
+        FREQNESS_NetworkEstimation_Mocap(data,[1],50,ncomps=2,**{option:value})
+
+
+def test_bad_marker_variance_coordinates_and_disabled_defaults(data):
+    kwargs=dict(ncomps=2)
+    with pytest.raises(ValueError,match='XYZ triples'):
+        FREQNESS_NetworkEstimation_Mocap(data[:5],[1],50,bad_markers=[1],**kwargs)
+    no_variance = data.copy();no_variance[:3]=0
+    with pytest.raises(ValueError,match='positive finite active-coordinate SD'):
+        FREQNESS_NetworkEstimation_Mocap(no_variance,[1],50,bad_markers=[2],**kwargs)
+    for markers in [None,[],[[],[]]]:
+        result = FREQNESS_NetworkEstimation_Mocap(data,[1],50,bad_markers=markers,**kwargs)
+        baseline = FREQNESS_NetworkEstimation_Mocap(data,[1],50,**kwargs)
+        assert not result.bad_marker_info.applied_flag
+        for field in ['evals','evecs','pats','ts']:
+            assert_array_equal(getattr(result,field),getattr(baseline,field))
+
+
+def test_pipeline_forwards_bad_markers(data):
+    cfg = FREQNESSPipelineConfig(frex=[1,2],srate=50,
+        network={'ncomps':2,'bad_markers':[[2],[]]},effect_dim={'figure':False})
+    result = FREQNESS_MainPipeline_Mocap([data],cfg,['test'])[0]
+    assert result.FREQ.bad_marker_info.applied_flag
+    assert_array_equal(result.FREQ.bad_markers_by_participant[0],[2])
+
+
 def test_entropy_edge_cases():
     H2,ED = FREQNESS_EffectDim_Mocap(Struct(evals=np.ones((4,3,2))),figure=False)
     assert_allclose(ED,4); assert_allclose(H2,np.log(4))
