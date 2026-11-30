@@ -40,14 +40,14 @@ function selectedData(){
 }
 function current(){return selectedData()[stage]||{observations:[],overlays:[]}}
 function labelCaption(o){return kind==='matrix'&&o.matrix_label_status==='provisional'?' · Provisional musician labels; '+o.matrix_label_review+' pending':''}
-function sampleCaption(o){return o.ntracks+' tracks · '+(o.filter_context==='continuous_recording'?o.covariance_n_samples.toLocaleString()+' covariance samples / '+o.filter_context_n_samples.toLocaleString()+' filtered samples':o.npnts.toLocaleString()+' frames')}
+function sampleCaption(o){return o.ntracks+' tracks · '+(o.filter_context==='continuous_recording'?o.covariance_n_samples.toLocaleString()+' covariance samples / '+o.filter_context_n_samples.toLocaleString()+' filtered samples':o.npnts.toLocaleString()+' frames')+(o.marker_noise_policy?' · '+o.replaced_marker_count+' inactive markers replaced with noise':'')}
 function updateLinks(){const query=new URLSearchParams({calibration:calibration.value,reference:reference.value,context:context.value});document.querySelectorAll('a[data-navigation]').forEach(a=>{const targetQuery=new URLSearchParams(query);if(stage==='full_piece'&&!a.pathname.split('/').pop().startsWith('full-'))targetQuery.set('reference',defaultSegmentReference);a.search=targetQuery.toString()});history.replaceState(null,'','?'+query.toString())}
 function setRecordings(){const previous=recording.value;recording.replaceChildren(new Option('All recordings',''));for(const o of current().observations.filter(o=>!piece.value||o.piece===piece.value)){if(![...recording.options].some(x=>x.value===o.recording))recording.add(new Option(o.piece+' · '+o.recording_label,o.recording))}recording.value=[...recording.options].some(o=>o.value===previous)?previous:''}
 function render(){
  const data=current(),q=search.value.trim().toLowerCase(),overlay=kind==='leading'||kind==='h2';grid.classList.toggle('landscapes',overlay||kind==='matrix');let selected;
  const recordingPiece=data.observations.find(o=>o.recording===recording.value)?.piece;
  const matchesRecording=o=>!recording.value||(o.recording?o.recording===recording.value:o.piece===recordingPiece);
- if(overlay){selected=data.overlays.filter(o=>(!piece.value||o.piece===piece.value)&&matchesRecording(o)&&(!q||[o.title,...o.labels].join(' ').toLowerCase().includes(q))).map(o=>({title:o.title,src:o.figures[kind],meta:o.ncurves+' individual curves'+(o.mean_nsegments?' + black mean (equal segment weights)':'')+' · '+(stage==='full_piece'?'all sessions for this piece':'musical segments in score order'),caption:(kind==='leading'?'Component 1 · percent of complete eigenvalue sum':'H2 entropy · nats · complete eigenspectrum')+(o.insufficient_cycles_flag?' · Crosses: limited cycle support':'')+(o.bandwidth_below_resolution_flag?' · Triangles: filter bandwidth below Fourier spacing':''),flag:!!o.insufficient_cycles_flag||!!o.bandwidth_below_resolution_flag}))}
+ if(overlay){selected=data.overlays.filter(o=>(!piece.value||o.piece===piece.value)&&matchesRecording(o)&&(!q||[o.title,...o.labels].join(' ').toLowerCase().includes(q))).map(o=>({title:o.title,src:o.figures[kind],meta:o.ncurves+' individual curves'+(o.mean_nsegments?' + black mean (equal segment weights)':'')+' · '+(stage==='full_piece'?'all sessions for this piece':'musical segments in score order'),caption:(kind==='leading'?'Component 1 · percent of complete eigenvalue sum':'H2 entropy · nats · complete eigenspectrum')+(o.insufficient_cycles_flag?' · Crosses: limited cycle support':'')+(o.bandwidth_below_resolution_flag?' · Triangles: filter bandwidth below Fourier spacing':'')+(o.marker_noise_flag?' · Activity-based noise replacement':''),flag:!!o.insufficient_cycles_flag||!!o.bandwidth_below_resolution_flag}))}
  else{selected=data.observations.filter(o=>(!piece.value||o.piece===piece.value)&&(!recording.value||o.recording===recording.value)&&(!q||[o.piece,o.recording,o.recording_label,o.segment_label].join(' ').toLowerCase().includes(q))&&o.figures[kind]).map(o=>({title:o.piece+' · '+o.recording_label+(o.segment_label?' · '+o.segment_index+' | '+o.segment_label:''),src:o.figures[kind],meta:sampleCaption(o),caption:'Component 1 at '+o.peak_frequency.toFixed(3)+' Hz'+(o.peak_frequency_normalized!=null?' / '+o.peak_frequency_normalized.toFixed(3)+' × beat':'')+' · '+({matrix:'Absolute weights; raw pattern units',activation:'Absolute coordinate weights / observation maximum',xy_norm:'XY vector magnitude / observation maximum'}[kind])+labelCaption(o)+(o.boundary_peak?' · FREQUENCY BOUNDARY':'')+(o.peak_tie_count>1?' · FIRST TIED BIN':'')+(o.insufficient_cycles?.some(Boolean)?' · Limited cycle support; see landscape markers':'')+(o.bandwidth_below_resolution?.some(Boolean)?' · Some filter bandwidths are below Fourier spacing':''),flag:o.boundary_peak||o.peak_tie_count>1||o.insufficient_cycles?.some(Boolean)||o.bandwidth_below_resolution?.some(Boolean)}))}
  document.querySelector('#count').textContent=selected.length+' figures match · showing '+Math.min(limit,selected.length)+(overlay&&stage==='full_piece'?' · each overlay retains all sessions for its piece':'');
  grid.innerHTML=selected.slice(0,limit).map(o=>`<article class="card"><header><h3>${esc(o.title)}</h3><p class="meta">${esc(o.meta)}</p></header><a class="image-link" href="${esc(o.src)}" data-title="${esc(o.title)}"><img loading="lazy" src="${esc(o.src)}" alt="${esc(o.title+' — '+o.caption)}"></a><div class="caption ${o.flag?'flag':''}">${esc(o.caption)} · <a href="${esc(o.src)}" target="_blank">Full size ↗</a></div></article>`).join('')||'<p>No figures available for this selection. Beat normalization is available only for segments with a usable tempo under the selected reviewed or provisional policy.</p>';more.hidden=selected.length<=limit;
@@ -59,6 +59,8 @@ function changeMode(){
  document.querySelector('#provenance').textContent=(calibration.value==='physical'?'Physical':'Legacy')+' filters · '+(reference.value!=='hz'?(reference.value==='beat_provisional'?'PROVISIONAL beat-relative segment analysis':'Beat-relative segment analysis'):'Physical-frequency analysis')+' · '+(all.length?rates+' Hz sampling rate'+(confirmed?' (user-confirmed 28 November 2026)':' (see catalog provenance)'):'results not available');
  document.querySelector('#filter-context-note').textContent=stage==='full_piece'?'Full-piece results use complete recordings and are independent of the segment-filtering selector.':context.value==='continuous_recording'?'Continuous filtering: the complete movement recording supplies filter context; both covariance matrices use the selected musical segment. Neighboring movement can contribute through the filter.':'Cropped filtering: each supplied movement segment is filtered and analyzed separately.';
  document.querySelector('#tempo-context').textContent=stage==='full_piece'?'Beat normalization is available for musical segments; full pieces are shown in Hz.':reference.value==='beat_provisional'?'PROVISIONAL — verification required: first-ranked whole-WAV MIR candidate, without octave correction. Musical beat level, tempo stability and audio/motion alignment are UNVERIFIED. These scalar candidates may be wrong or may not describe a changing tempo.':reference.value==='beat'?'Only explicitly reviewed, accepted beat frequencies are included. Audio/frame alignment remains a separate limitation. Crosses flag limited cycles within the covariance window; triangles flag filter bandwidths below the filtering input’s Fourier spacing. These diagnostics do not certify narrowband validity.':(DATA.references.includes('beat_provisional')?'Provisional beat-normalized results are available in the frequency selector; tempo and audio/motion alignment still require verification.':DATA.references.includes('beat')?'':'Beat-normalized results are not available in this report.');
+ const replaced=all.filter(o=>o.marker_noise_policy==='independent_white_noise');
+ document.querySelector('#activity-context').textContent=replaced.length?'Activity-based replacement: fully inactive markers contain tiny independent noise throughout the filtering input. All marker dimensions are retained; partially active musicians retain measured trajectories.':'All supplied markers retain their measured trajectories; activity-based replacement is not applied.';
  const provisional=all.filter(o=>o.matrix_label_status==='provisional').length;
  document.querySelector('#label-context').textContent=provisional?provisional+' activation matrices use provisional musician/instrument labels from the Carmen demo. Numeric track IDs are retained. Peter Keller must double-check the assignments by visual inspection.':'Activation matrices retain numeric track IDs; musician labels are not supplied for this selection.';
  document.querySelector('#coverage').textContent=all.length+' observations in this selection. '+Object.values(datasets).map(d=>d.missing_text||'').filter(Boolean).filter((v,i,a)=>a.indexOf(v)===i).join(' ');
@@ -85,7 +87,7 @@ def build_report(visualization_paths, report_path):
     """Combine independently computed calibrations; never relabel a result."""
     paths = [visualization_paths] if isinstance(visualization_paths, (str, Path)) else visualization_paths
     report_path = Path(report_path).resolve()
-    datasets, figure_paths, palettes = {}, set(), []
+    datasets, figure_paths, palettes, marker_policies = {}, set(), [], set()
 
     def figure_url(path):
         path = Path(path)
@@ -112,6 +114,13 @@ def build_report(visualization_paths, report_path):
                 continue
             raw = json.loads(source.read_text())
             settings = raw['settings']
+            marker_policy = settings.get('marker_noise_policy', 'measured')
+            if marker_policy not in ['measured', 'independent_white_noise'] or (stage == 'full_piece' and marker_policy != 'measured'):
+                raise ValueError(f'Invalid marker replacement policy: {source}')
+            if stage == 'segment_piece':
+                marker_policies.add(marker_policy)
+                if len(marker_policies) > 1:
+                    raise ValueError('Build separate reports for measured and activity-replaced segment results.')
             calibration = settings.get('filter_width_calibration')
             if calibration not in ['legacy', 'physical']:
                 raise ValueError(f'Catalog lacks explicit legacy/physical calibration: {source}')
@@ -138,6 +147,38 @@ def build_report(visualization_paths, report_path):
             palettes.append(tuple(tuple(settings[k]) for k in ['color_first', 'color_last', 'color_concert']))
             observations, overlays = [], []
             for observation in as_list(raw['observations']):
+                marker_info = observation.get('marker_noise')
+                if bool(marker_info) != (marker_policy == 'independent_white_noise'):
+                    raise ValueError(f'Marker replacement provenance disagrees with catalog: {source}')
+                if marker_info:
+                    indices = as_list(marker_info.get('bad_markers'))
+                    excluded_ids = as_list(marker_info.get('excluded_track_ids'))
+                    activity = marker_info.get('observation', {})
+                    track_ids = as_list(activity.get('track_ids'))
+                    statuses = as_list(activity.get('playing_status'))
+                    ratio, seed = marker_info.get('noise_sd_ratio'), marker_info.get('seed')
+                    toolbox_info = marker_info.get('toolbox_info', {})
+                    if (marker_info.get('policy') != marker_policy
+                            or marker_info.get('activity_status') != 'reviewed'
+                            or activity.get('status') != 'reviewed'
+                            or marker_info.get('scope') != 'complete_filtering_input'
+                            or not marker_info.get('annotation_source')
+                            or toolbox_info.get('policy') != marker_policy
+                            or toolbox_info.get('noise_sd_ratio') != ratio or toolbox_info.get('seed') != seed
+                            or toolbox_info.get('applied_flag') != bool(indices)
+                            or len(track_ids) != observation['ntracks'] or len(statuses) != len(track_ids)
+                            or any(status not in ['active', 'inactive', 'partial'] for status in statuses)
+                            or any(isinstance(i, bool) or not isinstance(i, (int, float))
+                                   or not math.isfinite(i) or int(i) != i or not 1 <= i <= len(track_ids) for i in indices)
+                            or indices != [i + 1 for i, status in enumerate(statuses) if status == 'inactive']
+                            or excluded_ids != [track_ids[int(i) - 1] for i in indices]
+                            or observation.get('replaced_marker_count') != len(indices)
+                            or isinstance(ratio, bool) or not isinstance(ratio, (int, float))
+                            or not math.isfinite(ratio) or ratio <= 0
+                            or isinstance(seed, bool) or not isinstance(seed, (int, float))
+                            or not math.isfinite(seed) or int(seed) != seed or not 0 <= seed <= 2**32 - 1):
+                        raise ValueError(f'Invalid marker replacement provenance: {source}')
+                    observation['marker_noise_policy'] = marker_policy
                 if observation.get('filter_width_calibration') != calibration:
                     raise ValueError(f'Observation calibration disagrees with catalog: {source}')
                 if observation.get('frequency_reference', 'hz') != reference:
@@ -198,6 +239,8 @@ def build_report(visualization_paths, report_path):
                 observations.append(observation)
             for overlay in as_list(raw['overlays']):
                 overlay['labels'] = as_list(overlay['labels'])
+                if bool(overlay.get('marker_noise_flag', False)) != (marker_policy == 'independent_white_noise'):
+                    raise ValueError(f'Overlay marker policy disagrees with catalog: {source}')
                 segment_mean = overlay.get('segment_mean')
                 if segment_mean:
                     contributors = [o for o in observations if o['piece'] == overlay['piece']
@@ -265,9 +308,10 @@ def build_report(visualization_paths, report_path):
         'boundary_peak', 'peak_tie_count', 'figures', 'insufficient_cycles',
         'bandwidth_below_resolution', 'matrix_label_status', 'matrix_label_review',
         'filter_context', 'covariance_n_samples', 'covariance_duration_s',
-        'filter_context_n_samples', 'filter_context_duration_s', 'normalization_status'}
+        'filter_context_n_samples', 'filter_context_duration_s', 'normalization_status',
+        'marker_noise_policy', 'replaced_marker_count'}
     overlay_fields = {'piece', 'recording', 'title', 'labels', 'ncurves',
-        'figures', 'insufficient_cycles_flag', 'bandwidth_below_resolution_flag', 'mean_nsegments'}
+        'figures', 'insufficient_cycles_flag', 'bandwidth_below_resolution_flag', 'mean_nsegments', 'marker_noise_flag'}
     for key, stages in datasets.items():
         ui_payload['datasets'][key] = {stage: {
             'observations': [{k: v for k, v in o.items() if k in observation_fields}
@@ -291,9 +335,9 @@ def build_report(visualization_paths, report_path):
         return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{html.escape(title)} · Orchestra FREQ-NESS</title><style>{CSS}{palette_css}</style></head><body data-stage="{stage}" data-piece="{piece}">
 <header><div class="muted">ORCHESTRA STUDY · MATLAB FIGURES</div><h1>{html.escape(title)}</h1>
 <div class="panel filters"><label>Filter calibration<select id="calibration">{calibration_options}</select></label><label>Frequency reference<select id="reference">{reference_options}</select></label><label>Segment filtering<select id="filter-context">{context_options}</select></label></div>{nav}
-<div class="note"><strong id="provenance"></strong><br><span id="filter-context-note"></span><br><strong id="tempo-context"></strong><br>Component 1 and complete-spectrum H2 are shown separately. Colored curves retain individual observations. In segment landscapes, black curves, where present, show the equally weighted mean of the available segments; H2 is averaged after its per-segment calculation. Each spatial display uses its observation’s highest analyzed component-1 bin; boundary maxima are flagged. Magnitudes affect displays only; signed cores are preserved.<br><span id="label-context"></span></div>
+<div class="note"><strong id="provenance"></strong><br><span id="filter-context-note"></span><br><strong id="tempo-context"></strong><br>Component 1 and complete-spectrum H2 are shown separately. Colored curves retain individual observations. In segment landscapes, black curves, where present, show the equally weighted mean of the available segments; H2 is averaged after its per-segment calculation. Each spatial display uses its observation’s highest analyzed component-1 bin; boundary maxima are flagged. Magnitudes affect displays only; signed cores are preserved.<br><span id="label-context"></span><br><strong id="activity-context"></strong></div>
 <div class="legend"><span>First</span><span class="gradient"></span><span>Last rehearsal / musical segment</span><span class="purple"></span><span>Concerts; Concert 2 dashed</span></div></header><main>{body}</main>
-<footer><span id="coverage"></span> <a href="figure_catalog.json">Figure catalog and numerical values</a>.<br>H2 = −ln Σp², normalized across the complete eigenspectrum. Raw H2 depends on channel count. Leading components are ranked independently at each frequency.<br>Absolute coordinate and XY-magnitude overhead views use separate, recorded observation-level maxima; matrices retain raw absolute weights. These show relative spatial distributions, not cross-recording absolute movement amplitudes. Z is unmeasured. Provisional labels do not establish recording-specific identities. Playing-status weighting/masking remains unimplemented.<br>Audio/frame alignment remains unresolved; the 25 Hz analysis rate is user-confirmed, not independently verified camera metadata. Existing WAV segments differ from Peter's new score sections. Boundary maxima need not be interior spectral peaks, and short segments may not resolve the narrowest filters. These descriptive plots do not test the plasticity hypothesis.</footer>
+<footer><span id="coverage"></span> <a href="figure_catalog.json">Figure catalog and numerical values</a>.<br>H2 = −ln Σp², normalized across the complete eigenspectrum. Raw H2 depends on channel count. Leading components are ranked independently at each frequency.<br>Absolute coordinate and XY-magnitude overhead views use separate, recorded observation-level maxima; matrices retain raw absolute weights. These show relative spatial distributions, not cross-recording absolute movement amplitudes. Z is unmeasured. Provisional labels do not establish recording-specific identities. Activity-based noise replacement, when enabled, applies only to fully inactive markers. Partial activity is not weighted.<br>Audio/frame alignment remains unresolved; the 25 Hz analysis rate is user-confirmed, not independently verified camera metadata. Existing WAV segments differ from Peter's new score sections. Boundary maxima need not be interior spectral peaks, and short segments may not resolve the narrowest filters. These descriptive plots do not test the plasticity hypothesis.</footer>
 <script>const DATA={script_data};{JS}</script></body></html>'''
 
     body = '''<section class="panel"><h2>Full pieces and musical segments</h2><p>Choose the filter calibration above. Each selection displays independently estimated results. Full-piece overlays remain in Hz and compare sessions within each piece; segment overlays use the selected frequency reference and follow score-label order within each recording.</p><table><thead><tr><th>Piece</th><th>Full pieces (Hz)</th><th>Musical segments</th></tr></thead><tbody id="overview-rows"></tbody></table></section><section class="panel"><h2>Spatial displays</h2><p>Absolute activation matrices and overhead coordinate views retain the existing plots. XY vector magnitude adds an orientation-invariant view in the measured image plane, computed as sqrt(X² + Y²) from the signed pattern weights before display scaling. All spatial views use the same empirical leading-component peak.</p></section>'''

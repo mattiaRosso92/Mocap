@@ -122,6 +122,47 @@ uses method-aware landscape labels and supports static velocity-derived
 patterns. Positional animation rejects velocity-derived outputs: it does not
 silently integrate velocity or add it to positional marker coordinates.
 
+### Inactive markers: dimensionality-preserving noise replacement (MATLAB)
+
+```matlab
+FREQ = FREQNESS_NetworkEstimation_Mocap(data,frex,srate, ...
+    'bad_markers',[2 5],'bad_marker_noise_ratio',1e-6,'bad_marker_seed',0, ...
+    'bad_segments',idx_excluded_samples);
+```
+
+`bad_markers` contains **physical marker indices**, each referring to its XYZ
+triple in the input, not coordinate-row indices or external marker labels.
+A numeric vector applies to all participants; a cell vector supplies one list
+per participant. The default `[]` preserves existing numerical calculations.
+All marker and component dimensions remain unchanged.
+
+For each selected marker, the estimator replaces the **entire filtering input**
+with independent Gaussian white noise before narrowband filtering and both
+covariance computations. It does not splice noise into selected time intervals.
+`bad_segments` continues to select covariance samples independently. Noise is
+white in the selected position/velocity domain; velocity replacement occurs
+after differentiation. The target noise SD is `bad_marker_noise_ratio` times
+the median positive full-input SD of active analyzed coordinates. The default
+SD ratio `1e-6` corresponds to a nominal variance ratio `1e-12`; the realized
+finite-sample SD will vary. A local `mt19937ar` stream uses `bad_marker_seed`
+without changing the global random state.
+
+An axis identically zero across all markers of a participant remains zero,
+preserving 2D XYZ adapters' unmeasured Z placeholders. Excluded-marker NaNs do
+not trigger interpolation or remove active-marker covariance samples; active
+gaps retain the existing reconstruction/exclusion rules. Replacement uses a
+double working copy and never edits the supplied array. At least one active
+marker and positive finite active-coordinate variance are required.
+
+`FREQ.bad_markers`, `FREQ.bad_markers_by_participant` and
+`FREQ.bad_marker_info` record marker/coordinate selections, preserved axes,
+ignored NaN counts, seed, kinematic domain and target/reference SDs. Both GED
+and PCA use the replacement input for component projections as well as
+estimation. This is not channel removal or zero weighting: padded dimensions
+still participate in regularization, complete-spectrum percentages and H2.
+It does not infer inactivity or accept fractional playing-status weights.
+This option is currently implemented in MATLAB only.
+
 ### Temporal coordination
 
 `FREQNESS_TimeCoord_Mocap` is the single public entry point for both

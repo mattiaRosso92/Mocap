@@ -142,6 +142,44 @@ class ReportTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Duplicate catalog'):
                 report.build_report([physical, physical], root / 'report')
 
+    def test_activity_replacement_metadata_and_separate_reports(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            physical = self.make_catalog(root, 'physical')
+            file = physical / 'segment_piece' / 'figure_catalog.json'
+            catalog = json.loads(file.read_text())
+            catalog['settings']['marker_noise_policy'] = 'independent_white_noise'
+            marker_info = {'policy': 'independent_white_noise', 'activity_status': 'reviewed',
+                'scope': 'complete_filtering_input', 'annotation_source': 'reviewed fixture',
+                'bad_markers': [2], 'excluded_track_ids': [42], 'noise_sd_ratio': 1e-6, 'seed': 0,
+                'observation': {'status': 'reviewed', 'track_ids': [7, 42], 'playing_status': ['partial', 'inactive']},
+                'toolbox_info': {'policy': 'independent_white_noise', 'noise_sd_ratio': 1e-6,
+                                 'seed': 0, 'applied_flag': True}}
+            catalog['observations'].update(marker_noise=marker_info, replaced_marker_count=1)
+            catalog['overlays']['marker_noise_flag'] = True
+            file.write_text(json.dumps(catalog))
+            report.build_report(physical, root / 'report')
+            payload = json.loads((root / 'report' / 'figure_catalog.json').read_text())
+            observed = payload['datasets']['physical:hz']['segment_piece']['observations'][0]
+            self.assertEqual(observed['marker_noise'], marker_info)
+            self.assertEqual(observed['replaced_marker_count'], 1)
+            self.assertIn('id="activity-context"', (root / 'report' / 'segments.html').read_text())
+            legacy = self.make_catalog(root, 'legacy')
+            with self.assertRaisesRegex(ValueError, 'separate reports'):
+                report.build_report([physical, legacy], root / 'mixed_report')
+            for field, value in [('bad_markers', [1]), ('excluded_track_ids', [7]),
+                                 ('noise_sd_ratio', 0), ('seed', -1), ('activity_status', 'unreviewed')]:
+                invalid = copy.deepcopy(catalog)
+                invalid['observations']['marker_noise'][field] = value
+                file.write_text(json.dumps(invalid))
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'marker replacement provenance'):
+                    report.build_report(physical, root / 'invalid_report')
+            invalid = copy.deepcopy(catalog)
+            invalid['observations']['marker_noise']['observation']['playing_status'][0] = 'unknown'
+            file.write_text(json.dumps(invalid))
+            with self.assertRaisesRegex(ValueError, 'marker replacement provenance'):
+                report.build_report(physical, root / 'invalid_report')
+
     def test_provisional_matrix_labels_preserve_provenance_and_review_status(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

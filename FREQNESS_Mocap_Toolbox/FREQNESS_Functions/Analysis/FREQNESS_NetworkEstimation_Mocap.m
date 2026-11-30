@@ -79,6 +79,23 @@ function [FREQ] = FREQNESS_NetworkEstimation_Mocap(data, frex, srate, varargin)
 %                        in the INPUT positions to exclude from analysis.
 %                        These will be removed from covariance computations.
 %
+%  - 'bad_markers'     : Physical marker indices (1-based XYZ triples) to
+%                        replace with independent Gaussian white noise.
+%                        A vector applies to every participant; a cell vector
+%                        supplies one vector per participant. Default: [].
+%                        Replacement spans the complete filtering input, in
+%                        the selected position/velocity domain, before both
+%                        covariances. All dimensions are retained. Coordinate
+%                        axes identically zero across all input markers remain
+%                        zero (e.g., an unmeasured Z axis in 2D trajectories).
+%
+%  - 'bad_marker_noise_ratio' : Noise SD / median positive active-coordinate
+%                        SD across the complete filtering input. Default: 1e-6
+%                        (nominal variance ratio 1e-12). Not a GED weight.
+%
+%  - 'bad_marker_seed' : Local mt19937ar seed, integer 0 to 2^32-1. Default: 0.
+%                        Reproducible noise does not change the global RNG.
+%
 %  - 'interpolate_gaps': Detect and reconstruct NaN gaps before filtering.
 %                        Reconstructed samples remain excluded through
 %                        bad_segments. Default: true.
@@ -113,6 +130,10 @@ function [FREQ] = FREQNESS_NetworkEstimation_Mocap(data, frex, srate, varargin)
 %                    [nFrex x nParticipants].
 %      - FREQ.bad_segments : Shared excluded sample indices.
 %      - FREQ.bad_segments_by_participant : Participant-specific indices.
+%      - FREQ.bad_markers, FREQ.bad_markers_by_participant : Replaced physical
+%                        marker indices, retaining their original positions.
+%      - FREQ.bad_marker_info : Noise policy, domain, seed, target SDs,
+%                        replaced coordinates and preserved zero axes.
 %      - FREQ.gap_info : Gap-detection and reconstruction provenance.
 %                        Masks/indices refer to INPUT positions; for velocity
 %                        this is labelled by gap_info.sample_domain. The
@@ -177,6 +198,7 @@ end
 opts = struct('method','ged','kinematics','position', ...
     'duration', [], 'fwidth', [], 'filter', 'logarithmic', ...
     'regularisation', 0.01, 'ncomps', 30, 'bad_segments',[], ...
+    'bad_markers',[],'bad_marker_noise_ratio',1e-6,'bad_marker_seed',0, ...
     'interpolate_gaps',true,'maximum_interpolated_gap',0.05, ...
     'maximum_reconstructed_gap',[]);
 
@@ -276,10 +298,88 @@ if any(supplied_bad_segments < 1) || any(supplied_bad_segments > pnts2keep)
     error('One or more indices in bad_segments fall outside the analyzed time range.');
 end
 
+% Marker indices address XYZ triples, independently of covariance time indices.
+nsubs = size(data,3);
+if iscell(opts.bad_markers)
+    if ~isvector(opts.bad_markers) || numel(opts.bad_markers) ~= nsubs
+        error('FREQNESS:BadMarkers:InvalidIndices', ...
+            'bad_markers must supply one index vector per participant.');
+    end
+    bad_markers_by_participant = opts.bad_markers(:);
+else
+    bad_markers_by_participant = repmat({opts.bad_markers},nsubs,1);
+end
+for subi = 1:nsubs
+    this_bad = bad_markers_by_participant{subi};
+    if ~isnumeric(this_bad) || ~isreal(this_bad) || ...
+            (~isempty(this_bad) && ~isvector(this_bad)) || ...
+            any(~isfinite(this_bad(:))) || any(this_bad(:) ~= round(this_bad(:)))
+        error('FREQNESS:BadMarkers:InvalidIndices', ...
+            'bad_markers must contain finite integer physical marker indices.');
+    end
+    if ~isempty(this_bad) && mod(size(data,1),3) ~= 0
+        error('FREQNESS:BadMarkers:InvalidCoordinates', ...
+            'bad_markers requires XYZ triples: the coordinate count must be divisible by three.');
+    end
+    this_bad = unique(double(this_bad(:)'));
+    if any(this_bad < 1) || any(this_bad > size(data,1)/3)
+        error('FREQNESS:BadMarkers:InvalidIndices', ...
+            'bad_markers indices must lie between 1 and the number of physical markers.');
+    end
+    if ~isempty(this_bad) && numel(this_bad) == size(data,1)/3
+        error('FREQNESS:BadMarkers:AllMarkersExcluded', ...
+            'At least one active marker is required for the noise reference scale.');
+    end
+    bad_markers_by_participant{subi} = this_bad;
+end
+if ~isnumeric(opts.bad_marker_noise_ratio) || ~isreal(opts.bad_marker_noise_ratio) || ...
+        ~isscalar(opts.bad_marker_noise_ratio) || ~isfinite(opts.bad_marker_noise_ratio) || ...
+        opts.bad_marker_noise_ratio <= 0
+    error('FREQNESS:BadMarkers:InvalidNoiseRatio', ...
+        'bad_marker_noise_ratio must be one positive finite SD ratio.');
+end
+if ~isnumeric(opts.bad_marker_seed) || ~isreal(opts.bad_marker_seed) || ...
+        ~isscalar(opts.bad_marker_seed) || ~isfinite(opts.bad_marker_seed) || ...
+        opts.bad_marker_seed < 0 || opts.bad_marker_seed > 2^32-1 || ...
+        opts.bad_marker_seed ~= round(opts.bad_marker_seed)
+    error('FREQNESS:BadMarkers:InvalidSeed', ...
+        'bad_marker_seed must be one integer from 0 to 2^32-1.');
+end
+bad_marker_flag = any(~cellfun(@isempty,bad_markers_by_participant));
+bad_marker_info = struct('version',1,'policy','independent_white_noise', ...
+    'applied_flag',bad_marker_flag,'noise_sd_ratio',double(opts.bad_marker_noise_ratio), ...
+    'seed',double(opts.bad_marker_seed),'generator','mt19937ar','domain',kinematics, ...
+    'scope','complete_filtering_input', ...
+    'reference_rule','median_positive_active_coordinate_full_input_sd', ...
+    'reference_sd',nan(nsubs,1),'noise_sd',zeros(nsubs,1), ...
+    'replacement_coordinates',{cell(nsubs,1)}, ...
+    'preserved_zero_coordinates',{cell(nsubs,1)}, ...
+    'preserved_zero_axes',false(3,nsubs),'ignored_input_nan_count',zeros(nsubs,1));
+
 % Reconstruct NaN gaps once within the analyzed interval. The reconstructed
 % values keep filtering continuous, while all detected samples remain in the
 % shared exclusion mask used by both covariance matrices.
 analysis_data = data(:,1:pnts2keep,:);
+if bad_marker_flag
+    % Neutralize excluded traces before gap detection; their NaNs must not
+    % remove valid active-marker samples. Noise is inserted after kinematics.
+    analysis_data = double(analysis_data);
+    for subi = 1:nsubs
+        this_bad = bad_markers_by_participant{subi};
+        if isempty(this_bad); continue; end
+        idx_bad = reshape(3*this_bad + (-2:0)',1,[]); % [XYZ x bad markers].
+        for axi = 1:3
+            bad_marker_info.preserved_zero_axes(axi,subi) = ...
+                all(analysis_data(axi:3:end,:,subi) == 0,'all');
+        end
+        mask_zero = bad_marker_info.preserved_zero_axes(mod(idx_bad-1,3)+1,subi);
+        bad_marker_info.replacement_coordinates{subi} = idx_bad(~mask_zero);
+        bad_marker_info.preserved_zero_coordinates{subi} = idx_bad(mask_zero);
+        bad_marker_info.ignored_input_nan_count(subi) = ...
+            nnz(isnan(analysis_data(idx_bad,:,subi)));
+        analysis_data(idx_bad,:,subi) = 0;
+    end
+end
 if ~interpolate_gaps && any(isnan(analysis_data),'all')
     error(['data contains NaN gaps while interpolate_gaps is false. Enable ' ...
         'automatic interpolation or preprocess the gaps before estimation.']);
@@ -325,6 +425,35 @@ end
 idx2cov = setdiff(1:pnts2keep,idx2remove);
 if numel(idx2cov) < 2
     error('Fewer than two samples remain for covariance estimation.');
+end
+
+% Use one full-length independent draw per excluded coordinate. The same
+% replacement enters R, every narrowband S, and the broadband projections.
+% A local stream leaves the caller's global random state unchanged.
+if bad_marker_flag
+    noise_stream = RandStream('mt19937ar','Seed',double(opts.bad_marker_seed));
+    for subi = 1:nsubs
+        this_bad = bad_markers_by_participant{subi};
+        if isempty(this_bad); continue; end
+        idx_bad = reshape(3*this_bad + (-2:0)',1,[]);
+        idx_active = setdiff(1:size(analysis_data,1),idx_bad);
+        active_sd = std(analysis_data(idx_active,:,subi),0,2);
+        if any(~isfinite(active_sd)) || ~any(active_sd > 0)
+            error('FREQNESS:BadMarkers:NoReferenceVariance', ...
+                'Participant %d needs positive finite active-coordinate SD for noise scaling.',subi);
+        end
+        reference_sd = median(active_sd(active_sd > 0));
+        noise_sd = double(opts.bad_marker_noise_ratio)*reference_sd;
+        if ~isfinite(noise_sd) || noise_sd <= 0
+            error('FREQNESS:BadMarkers:InvalidNoiseScale', ...
+                'Participant %d has an underflowed or non-finite replacement noise SD.',subi);
+        end
+        idx_replace = bad_marker_info.replacement_coordinates{subi};
+        analysis_data(idx_replace,:,subi) = ...
+            noise_sd*randn(noise_stream,numel(idx_replace),pnts2keep);
+        bad_marker_info.reference_sd(subi) = reference_sd;
+        bad_marker_info.noise_sd(subi) = noise_sd;
+    end
 end
 
 % Normalize shared or participant-specific frequency input
@@ -477,6 +606,10 @@ FREQ.duration = pnts2keep/srate;        % analyzed duration in seconds
 FREQ.bad_segments = idx2remove;         % excluded sample indices
 FREQ.bad_segments_by_participant = ...
     bad_segments_by_participant;       % output-sample exclusions per participant
+FREQ.bad_markers = bad_markers_by_participant{1};
+if iscell(opts.bad_markers); FREQ.bad_markers = bad_markers_by_participant; end
+FREQ.bad_markers_by_participant = bad_markers_by_participant;
+FREQ.bad_marker_info = bad_marker_info;
 FREQ.gap_info = gap_info;               % gap reconstruction and QC provenance
 FREQ.regularisation = regularisation;   % requested broadband shrinkage (GED only)
 FREQ.method = method;
