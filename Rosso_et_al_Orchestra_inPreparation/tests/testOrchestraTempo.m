@@ -1,5 +1,5 @@
 function tests = testOrchestraTempo
-% Run the actual script and pinned MIR on broad-bound pulse/edge fixtures.
+% Run the actual script and pinned MIR on broad/annotated-bound fixtures.
 % Truth validates retained candidates; it never selects the study beat level.
 tests = functiontests(localfunctions);
 end
@@ -51,8 +51,8 @@ for rowi = 1:3
 end
 catalog = jsondecode(fileread(state.catalog_file));
 verifyEqual(testCase,catalog.contract_version,1); % Motion consumer's unchanged outer contract.
-verifyEqual(testCase,catalog.estimation_contract_version,2);
-verifyEqual(testCase,catalog.settings.contract_version,2);
+verifyEqual(testCase,catalog.estimation_contract_version,3);
+verifyEqual(testCase,catalog.settings.contract_version,3);
 verifyFalse(testCase,catalog.score_section_mapping_applied);
 verifyEqual(testCase,state.TEMPO(2).score_prior_bpm_range,[100 152]);
 verifyEqual(testCase,string(catalog.acceptance_policy), ...
@@ -179,6 +179,154 @@ overrides.unknown_setting = true;
 verifyError(testCase,@() execute_tempo(testCase,overrides),'OrchestraTempo:UnknownSetting');
 end
 
+function testSectionPriorsConstrainActualMIRWithoutCopyingAnnotation(testCase)
+fixture = make_tempo_fixture();
+cleanup = onCleanup(@() rmdir(fixture.root,'s'));
+manifest_file = fullfile(fixture.recording_folder,'segments_manifest.csv');
+manifest = readtable(manifest_file,'TextType','string');
+manifest.score_section = [9;1;6;nan(6,1)]; % Deliberately unrelated to index/label.
+writetable(manifest,manifest_file);
+score_table = table(repmat("Bizet",4,1),[1;6;9;9],[125;175;84;84], ...
+    'VariableNames',{'Piece','SectionNr','TempoBPM'});
+writetable(score_table,fixture.annotations_file);
+overrides = fixture_overrides(fixture);
+overrides = rmfield(overrides,'bounds_policy'); % Exercise the new default.
+overrides.segment_labels = ["pulse80" "pulse120" "pulse180"];
+state = execute_tempo(testCase,overrides);
+truth_bpms = [80 120 180];
+prior_bpms = [84 125 175];
+for rowi = 1:3
+    row = state.TEMPO(rowi);
+    verifyEqual(testCase,row.score_section,manifest.score_section(rowi));
+    verifyEqual(testCase,row.score_annotation_bpm,prior_bpms(rowi));
+    verifyEqual(testCase,row.bounds_bpm,prior_bpms(rowi)*[.85 1.15],'AbsTol',1e-12);
+    verifyEqual(testCase,row.score_prior_status,"matched");
+    verifyLessThanOrEqual(testCase,abs(row.whole_primary_bpm-truth_bpms(rowi)),2);
+    verifyTrue(testCase,all(isfinite(row.frame_bpm)));
+    verifyLessThanOrEqual(testCase,max(abs(row.frame_bpm-truth_bpms(rowi))),2);
+    candidates = [row.whole_candidate_bpm row.candidate_bpm];
+    candidates = candidates(isfinite(candidates));
+    verifyTrue(testCase,all(candidates >= row.bounds_bpm(1) & candidates <= row.bounds_bpm(2)));
+    verifyFalse(testCase,row.eligible_flag);
+    verifyTrue(testCase,isnan(row.tempo_bpm));
+    verifyTrue(testCase,ismember("manual_beat_level_review_required",row.review_reasons));
+end
+catalog = jsondecode(fileread(state.catalog_file));
+verifyTrue(testCase,catalog.score_section_mapping_applied);
+verifyEqual(testCase,catalog.annotations_sha256,catalog.settings.annotations_sha256);
+end
+
+function testMissingSectionOrAnnotationNeverFallsBackToGlobalBounds(testCase)
+fixture = make_tempo_fixture();
+cleanup = onCleanup(@() rmdir(fixture.root,'s'));
+overrides = fixture_overrides(fixture);
+overrides.bounds_policy = 'score_section';
+manifest_file = fullfile(fixture.recording_folder,'segments_manifest.csv');
+manifest = readtable(manifest_file,'TextType','string');
+manifest.label(1) = "9"; % Numeric old labels are not a score-section crosswalk.
+writetable(manifest,manifest_file);
+state = execute_tempo(testCase,overrides);
+verifyTrue(testCase,all([state.TEMPO.status] == "needs_section_mapping"));
+verifyTrue(testCase,all([state.TEMPO.whole_analysis_status] == "not_run"));
+verifyTrue(testCase,all(strlength([state.TEMPO.cache_file]) == 0));
+verifyTrue(testCase,all(isnan([state.TEMPO.bounds_bpm])));
+manifest.score_section = nan(9,1);
+writetable(manifest,manifest_file);
+state = execute_tempo(testCase,overrides);
+verifyTrue(testCase,all([state.TEMPO.status] == "needs_section_mapping"));
+manifest.score_section = [999;nan(8,1)];
+writetable(manifest,manifest_file);
+state = execute_tempo(testCase,overrides);
+verifyEqual(testCase,state.TEMPO(1).status,"needs_score_annotation");
+verifyTrue(testCase,all(isnan([state.TEMPO.beat_hz])));
+verifyFalse(testCase,any([state.TEMPO.eligible_flag]));
+end
+
+function testAnnotatedBoundaryEstimateAndMissingPeakRemainUnaccepted(testCase)
+fixture = make_tempo_fixture();
+cleanup = onCleanup(@() rmdir(fixture.root,'s'));
+manifest_file = fullfile(fixture.recording_folder,'segments_manifest.csv');
+manifest = readtable(manifest_file);
+manifest.score_section = ones(9,1);
+writetable(manifest,manifest_file);
+score_table = table("Bizet",1,106,'VariableNames',{'Piece','SectionNr','TempoBPM'});
+writetable(score_table,fixture.annotations_file);
+overrides = fixture_overrides(fixture);
+overrides.bounds_policy = 'score_section';
+overrides.segment_labels = "tail";
+state = execute_tempo(testCase,overrides);
+row = state.TEMPO(9);
+% A peak too close to a restricted lag endpoint can be absent. Do not force
+% the annotation, widen bounds, or reinterpret that absence as zero BPM.
+verifyEqual(testCase,row.whole_analysis_status,"no_periodicity_peak");
+verifyTrue(testCase,isnan(row.whole_primary_bpm));
+verifyFalse(testCase,row.screening_pass_flag);
+verifyTrue(testCase,isnan(row.tempo_bpm_candidate));
+score_table.TempoBPM = 110;
+writetable(score_table,fixture.annotations_file);
+overrides.boundary_fraction = .06; % Warn within 6% of these section bounds.
+state = execute_tempo(testCase,overrides);
+row = state.TEMPO(9);
+verifyLessThanOrEqual(testCase,abs(row.whole_primary_bpm-120),2);
+verifyTrue(testCase,ismember("tempo_near_search_boundary",row.review_reasons));
+verifyFalse(testCase,row.screening_pass_flag);
+verifyTrue(testCase,isnan(row.tempo_bpm_candidate));
+end
+
+function testSectionAnnotationAndToleranceChangesSeparateCaches(testCase)
+fixture = make_tempo_fixture();
+cleanup = onCleanup(@() rmdir(fixture.root,'s'));
+manifest_file = fullfile(fixture.recording_folder,'segments_manifest.csv');
+manifest = readtable(manifest_file);
+manifest.score_section = ones(9,1);
+writetable(manifest,manifest_file);
+score_table = table(["Bizet";"Bizet"],[1;9],[120;120], ...
+    'VariableNames',{'Piece','SectionNr','TempoBPM'});
+writetable(score_table,fixture.annotations_file);
+overrides = fixture_overrides(fixture);
+overrides.bounds_policy = 'score_section';
+overrides.segment_labels = "short";
+first = execute_tempo(testCase,overrides);
+before = dir(first.TEMPO(4).cache_file);
+reused = execute_tempo(testCase,overrides);
+after = dir(reused.TEMPO(4).cache_file);
+verifyEqual(testCase,before.datenum,after.datenum);
+manifest.score_section(4) = 9;
+writetable(manifest,manifest_file);
+remapped = execute_tempo(testCase,overrides);
+verifyNotEqual(testCase,first.TEMPO(4).cache_file,remapped.TEMPO(4).cache_file);
+score_table.TempoBPM(2) = 122;
+writetable(score_table,fixture.annotations_file);
+reannotated = execute_tempo(testCase,overrides);
+verifyNotEqual(testCase,remapped.TEMPO(4).settings_signature,reannotated.TEMPO(4).settings_signature);
+overrides.annotation_relative_tolerance = .1;
+narrower = execute_tempo(testCase,overrides);
+verifyNotEqual(testCase,reannotated.TEMPO(4).cache_file,narrower.TEMPO(4).cache_file);
+verifyEqual(testCase,narrower.TEMPO(4).bounds_bpm,122*[.9 1.1],'AbsTol',1e-12);
+verifyTrue(testCase,all(isfile([first.TEMPO(4).cache_file remapped.TEMPO(4).cache_file ...
+    reannotated.TEMPO(4).cache_file narrower.TEMPO(4).cache_file])));
+end
+
+function testInconsistentPriorsAndMalformedMappingsAreRejected(testCase)
+fixture = make_tempo_fixture();
+cleanup = onCleanup(@() rmdir(fixture.root,'s'));
+overrides = fixture_overrides(fixture);
+overrides.bounds_policy = 'score_section';
+score_table = table(["Bizet";"Bizet"],[1;1],[100;152], ...
+    'VariableNames',{'Piece','SectionNr','TempoBPM'});
+writetable(score_table,fixture.annotations_file);
+verifyError(testCase,@() execute_tempo(testCase,overrides),'OrchestraTempo:ConflictingAnnotations');
+score_table.TempoBPM(:) = 100;
+writetable(score_table,fixture.annotations_file);
+manifest_file = fullfile(fixture.recording_folder,'segments_manifest.csv');
+manifest = readtable(manifest_file);
+manifest.score_section = [1.5;nan(8,1)];
+writetable(manifest,manifest_file);
+verifyError(testCase,@() execute_tempo(testCase,overrides),'OrchestraTempo:InvalidSectionMapping');
+overrides.annotations_file = fullfile(fixture.root,'missing_annotations.csv');
+verifyError(testCase,@() execute_tempo(testCase,overrides),'OrchestraTempo:MissingAnnotations');
+end
+
 function state = execute_tempo(testCase,overrides)
 pipeline_file = testCase.TestData.pipeline_file;
 orchestra_tempo_overrides = overrides; %#ok<NASGU>
@@ -192,7 +340,8 @@ function overrides = fixture_overrides(fixture)
 overrides = struct('data_path',fixture.data_path, ...
     'output_path',fullfile(fixture.root,'outputs'), ...
     'annotations_file',fixture.annotations_file,'run_flag',true, ...
-    'enable_automatic_acceptance_flag',false,'bounds_bpm',[40 300],'pieces',"carmen", ...
+    'enable_automatic_acceptance_flag',false,'bounds_policy','global', ...
+    'bounds_bpm',[40 300],'pieces',"carmen", ...
     'recordings',"synthetic",'segment_labels',strings(0,1));
 end
 

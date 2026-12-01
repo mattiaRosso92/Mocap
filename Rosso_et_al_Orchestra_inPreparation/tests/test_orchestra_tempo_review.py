@@ -117,10 +117,12 @@ class TempoReviewPacketTests(unittest.TestCase):
 
     def test_unselected_rows_are_counted_without_inventing_reviewable_audio(self):
         missing = dict(self.observation, status='not_selected', segment_index=2, segment_label='B')
-        self.write_catalog([self.observation, missing])
+        unmapped = dict(self.observation, status='needs_section_mapping', segment_index=3, segment_label='C')
+        unannotated = dict(self.observation, status='needs_score_annotation', segment_index=4, segment_label='D')
+        self.write_catalog([self.observation, missing, unmapped, unannotated])
         packet = self.build()
         self.assertEqual(packet['clips'], 1)
-        self.assertEqual(packet['unavailable_or_unselected'], 1)
+        self.assertEqual(packet['unavailable_or_unselected'], 3)
         self.assertEqual(len(self.read_references()), 1)
 
     def test_original_plots_require_verified_selection_order(self):

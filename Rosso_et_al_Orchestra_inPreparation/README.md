@@ -220,11 +220,49 @@ are separate choices; provisional results never become reviewed by displaying th
 ## Empirical tempo and beat-relative segments
 
 `FREQNESS_Orchestra_Tempo.m` is a separate, chronological audio-analysis
-stage for the **existing WAV segments**. It does not infer full-piece audio,
-apply Peter Keller's newer score-section boundaries, or alter motion data.
-The original segment key is piece, recording, manifest index and label.
-Peter's piece-level BPM ranges are retained as context only; they are not
-assigned to unmatched segments.
+stage for WAV segments. **The default search now uses Peter Keller's
+section-specific annotated tempo ±15%.** It does not create segment boundaries
+or alter motion data. The segment key remains piece, recording, manifest
+index and label; an additional explicit `score_section` column in each
+`segments_manifest.csv` identifies PK's `SectionNr` for that WAV.
+
+PK's 30 November clarification confirms that the old **letter** intervals
+can cross structural and tempo changes. They must not be treated as his
+musically homogeneous **section** intervals. New movement segmentation and
+matching section WAVs are awaited from Kiersten. The original email is saved
+in the ignored `Sections_annotations/Screenshot 2026-11-30 at 16.11.28.png`.
+Existing gallery outputs remain exploratory results from the old segmentation.
+
+The prior is read from `Sections_annotations/tidy_subgroups.csv`
+(`Piece`, `SectionNr`, `TempoBPM`). The composer-to-dataset mapping is
+Bizet → Carmen, Saeverud → Giant, Tchaikovsky → Juliet, Rossini → Siviglia,
+and Barber → Strings. Repeated instrument-group rows must agree on BPM.
+For example, Carmen section 1 is annotated at 100 BPM and searches
+85–115 BPM; section 6 is annotated at 126 BPM and searches 107.1–144.9 BPM.
+PK's annotations come from score markings or approximate concert-video
+tapping; they are priors at the annotated beat unit, not measured tempos
+for every rehearsal.
+
+Use these settings when the new, explicitly mapped manifests and WAVs arrive:
+
+```matlab
+orchestra_tempo_overrides = struct;
+orchestra_tempo_overrides.data_path = '/path/to/new/section-segment-data';
+orchestra_tempo_overrides.bounds_policy = 'score_section'; % Default.
+orchestra_tempo_overrides.annotation_relative_tolerance = .15;
+orchestra_tempo_overrides.run_flag = true;
+FREQNESS_Orchestra_Tempo
+```
+
+The manifest still requires `index`, `label`, and `audio_file` (and `file`
+for subsequent motion/review integration). `score_section` must be a positive
+integer matching PK's section number for that piece. Its value is **never
+inferred from the segment index or label**, even when the label is numeric.
+An absent/blank mapping produces `needs_section_mapping`; an unmatched
+annotation produces `needs_score_annotation`. Neither runs MIR or falls
+back to a broad search. Conflicting BPM annotations and malformed mappings
+raise explicit errors. To reproduce the previous estimation method explicitly,
+set `bounds_policy='global'`; only that mode uses `CFG.bounds_bpm=[40 300]`.
 
 The script uses the official [MIRtoolbox](https://github.com/olivierlar/mirtoolbox),
 pinned to revision `71d6265151ec4f6bd24773e1412193c4ab9ef972`, in the ignored
@@ -234,8 +272,14 @@ before use. Third-party source is not modified. This dependency and its
 provenance manifest must be present locally; they are not committed with
 private study outputs.
 
-The method calls untracked `mirtempo` with spectral flux and autocorrelation,
-searching 40–300 BPM by default. Stereo audio is averaged and
+The method calls untracked `mirtempo` with spectral flux and autocorrelation.
+Its documented `Min`/`Max` options constrain the search **before peak
+selection**, using `TempoBPM * [1-tolerance, 1+tolerance]` for both the
+whole WAV and every window. No post-hoc half/double correction is applied.
+At ±15%, the half and double of the annotated rate lie outside the search.
+This does not validate the annotation, establish the intended beat unit,
+or rule out a real tempo outside the interval. Boundary estimates remain
+flagged for review; the range is never silently widened. Stereo audio is averaged and
 antialias-resampled to 11025 Hz for this audio stage only. The study script
 constructs complete eight-second waveform excerpts at one-second hops and
 analyzes each independently, plus the whole WAV. It does not use MIR's
@@ -260,9 +304,22 @@ and `beat_hz` as `NaN`, with `eligible_flag=false`. The separate
 `FREQNESS_Orchestra_TempoReview.m` stage records independent beat references
 before normalized core analysis; it never overwrites estimator candidates.
 Source hashes, exact windows, raw candidates, review reasons and settings
-remain available in resumable caches. Estimation contract version 2 and its
-settings/source signature preserve earlier caches; the outer catalog contract
-remains version 1 for compatibility with the motion consumer.
+remain available in resumable caches. Estimation contract version 3 adds
+the annotation-file hash, tolerance, explicit section, annotated BPM and actual
+search bounds. Annotation/tolerance changes create a new settings route;
+section reassignment creates a separate section cache. Earlier outputs are
+preserved. The outer catalog contract remains version 1; review and motion
+stages retain prior provenance and require the same explicit manifest section.
+Section priors do not verify audio/motion alignment or activate playing-status masks.
+
+The 30 November annotated-bound implementation passed 27 MATLAB tests
+(estimation, review and normalized-core integration) and seven Python packet
+tests. With deliberately offset annotation priors, actual MIR recovered
+80/120/180-BPM pulse trains within 2 BPM in whole clips and all explicit
+windows. Tests also cover absent/conflicting mappings, boundary and missing
+peaks, cache separation and preserved provenance. Both PK annotation tables
+agree on all 67 section BPMs. This validates implementation, not orchestral
+tempo accuracy; the replacement section WAVs are still outstanding.
 
 This supersedes the failed tracked path: on a known 120-BPM pulse, the pinned
 MIR implementation returned 129.737 BPM after tracking and exposed short
@@ -652,11 +709,11 @@ not-playing exclusions await the required activity mapping.
 | --- | --- | --- |
 | 1 — Sampling rate | Implemented: 25 Hz, user-confirmed | Independent camera metadata and audio/frame alignment remain unresolved. |
 | 2 — Filter comparison | Complete: physical/legacy and continuous/cropped selectors | Each calibration has 27 shared full-piece Hz results and 351 segments per filtering context and frequency reference (Hz or provisional beat). Continuous filtering is the default. One supplied Giant D2/R2 Start segment remains missing. The earlier cropped legacy spectra reproduce the archive exactly. |
-| 3 — Segment tempo | **PROVISIONAL normalization implemented, computed and audited.** Segments open normalized by default; the separate reviewed route remains available. | **VERIFICATION STILL REQUIRED: musical beat level / half-double ambiguity, within-segment tempo stability, and WAV-to-motion alignment.** Provisional selection uses the first-ranked whole-WAV MIR candidate without octave correction; all 351 candidates remain unaccepted. The 15-clip listening packet remains available for human review. |
+| 3 — Segment tempo | **PK section-tempo ±15% MIR bounds implemented; awaiting new section WAVs/mappings.** The previous provisional normalized explorer remains available. | **The old letter intervals can contain tempo/structural changes and must be superseded.** New manifests need explicit `score_section` IDs; no assignment by index/label. Beat-unit interpretation, bounds adequacy, stability and WAV-to-motion alignment still need verification. The 351 old broad-search candidates remain unaccepted and are not recomputed or relabelled. |
 | 4 — Spatial displays | Complete: both calibrations, segment contexts and frequency references exported | Absolute coordinates and XY norms retain signed cores and record their display denominators; patterns use each observation's empirical leading-component maximum. |
 | 5 — Musician labels | Complete: 2,862 provisional labelled matrices across full pieces and all segment configurations | Uses the named Carmen demo's numeric-ID assignments, retaining Track_ID beside each label. **Peter Keller must double-check by visual inspection**: recording-specific correspondence is unverified and historical violin assignments differ. |
-| 6 — Annotation-based weighting/masking of non-playing musicians | **Tiny-noise replacement implemented and audited in the existing estimator and Block 2; production mapping pending** | Full dimensionality and continuous filtering are retained. Production assignment awaits score-section-to-movement mapping and unresolved score-part identities. Partial activity is not weighted; the existing gallery still uses measured trajectories. |
-| 3+6 — Section/tempo/weighting integration | Deferred | Map existing WAV and motion segments to Peter's score sections so tempo normalization and playing-status weights refer to the same intervals. |
+| 6 — Annotation-based weighting/masking of non-playing musicians | **Tiny-noise replacement implemented and audited in the existing estimator and Block 2; production mapping pending** | Full dimensionality and continuous filtering are retained. Await Kiersten's new PK-section movement boundaries and resolve score-part identities. Partial activity is not weighted; the existing gallery still uses measured trajectories. |
+| 3+6 — Section/tempo/weighting integration | Awaiting replacement section data | Use the same explicit PK section ID for new WAV tempo priors, continuous-motion covariance windows and activity annotations. Verify recording-specific sample/time correspondence; old letter indices are not a crosswalk. |
 
 The November 29 provisional production run completed **1,404 new segment cores**: 351
 segments under both calibrations and both filtering contexts. The explorer

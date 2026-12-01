@@ -132,8 +132,9 @@ def build(results_file, output, study, plots_dir=None):
     selection = sequence(data.get('selection'))
     if not observations or not all(isinstance(item, dict) for item in observations):
         raise ValueError('The source must contain a nonempty observations array.')
-    unavailable = [o for o in observations if o.get('status') in ('not_selected', 'missing_audio')]
-    observations = [o for o in observations if o.get('status') not in ('not_selected', 'missing_audio')]
+    unavailable_statuses = ('not_selected', 'missing_audio', 'needs_section_mapping', 'needs_score_annotation')
+    unavailable = [o for o in observations if o.get('status') in unavailable_statuses]
+    observations = [o for o in observations if o.get('status') not in unavailable_statuses]
     if not observations:
         raise ValueError('No analyzed, available WAV candidates to review.')
     if plots_dir and (not selection or len(selection) != len(observations)):

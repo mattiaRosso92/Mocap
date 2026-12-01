@@ -258,6 +258,37 @@ catalog = struct('contract_version',1,'analysis_unit','existing_wav_segment', ..
 write_catalog(fixture.tempo_file,catalog);
 end
 
+function testSectionPriorProvenanceReachesCoreAndRejectsWrongSection(testCase)
+fixture = make_fixture();
+cleanup = onCleanup(@() rmdir(fixture.root,'s'));
+catalog = jsondecode(fileread(fixture.tempo_file));
+manifest = readtable(fixture.manifest_file);
+manifest.score_section = [9;1;3;4;5];
+writetable(manifest,fixture.manifest_file);
+catalog.score_section_mapping_applied = true;
+catalog.score_prior_policy = 'explicit_score_section_relative_bpm_bounds';
+catalog.annotations_file = 'fixture_annotations.csv';
+catalog.annotations_sha256 = repmat('4',1,64);
+for rowi = 1:numel(catalog.observations)
+    segi = catalog.observations(rowi).segment_index;
+    catalog.observations(rowi).manifest_sha256 = sha256_file(fixture.manifest_file);
+    catalog.observations(rowi).score_section = manifest.score_section(segi);
+    catalog.observations(rowi).score_annotation_bpm = 120;
+    catalog.observations(rowi).score_prior_status = 'matched';
+    catalog.observations(rowi).bounds_bpm = [102 138];
+end
+write_catalog(fixture.tempo_file,catalog);
+state = execute_core(testCase,fixture,'beat','physical',true);
+saved = load(state.SEG.CoreFile(1));
+verifyTrue(testCase,saved.analysis_info.tempo_provenance.score_section_mapping_applied);
+verifyEqual(testCase,saved.analysis_info.tempo_provenance.observation.score_section,9);
+verifyEqual(testCase,saved.analysis_info.tempo_provenance.observation.bounds_bpm,[102;138]);
+catalog.observations(1).score_section = 8;
+write_catalog(fixture.tempo_file,catalog);
+verifyError(testCase,@() execute_core(testCase,fixture,'beat','physical',true), ...
+    'Orchestra:TempoManifestMismatch');
+end
+
 function state = execute_core(testCase,fixture,reference,calibration,run_segments,run_full,tempo_policy)
 if nargin < 6; run_full = false; end
 if nargin < 7; tempo_policy = 'reviewed'; end

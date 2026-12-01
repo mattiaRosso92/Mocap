@@ -161,6 +161,49 @@ verifyEqual(testCase,hash_file(first.catalog_file),first_hash);
 verifyEqual(testCase,hash_file(fixture.catalog),fixture.original_catalog_hash);
 end
 
+function testSectionPriorsSurviveReviewAndRequireExactManifestMapping(testCase)
+fixture = make_review_fixture();
+cleanup = onCleanup(@() rmdir(fixture.root,'s'));
+source = jsondecode(fileread(fixture.catalog));
+manifest_file = source.observations(1).manifest_file;
+manifest = readtable(manifest_file);
+manifest.score_section = [9;1;3;4];
+writetable(manifest,manifest_file);
+source.score_section_mapping_applied = true;
+source.score_prior_policy = 'explicit_score_section_relative_bpm_bounds';
+source.annotations_file = 'fixture_annotations.csv';
+source.annotations_sha256 = repmat('4',1,64);
+for rowi = 1:4
+    source.observations(rowi).manifest_sha256 = hash_file(manifest_file);
+    source.observations(rowi).score_section = manifest.score_section(rowi);
+    source.observations(rowi).score_annotation_bpm = 120;
+    source.observations(rowi).score_prior_status = 'matched';
+    source.observations(rowi).bounds_bpm = [102 138];
+end
+% An unestimated row with missing mapping remains unresolved without reading
+% unavailable analysis fields or generating a false human acceptance.
+source.observations(4).status = 'needs_section_mapping';
+source.observations(4).score_prior_status = 'needs_section_mapping';
+source.observations(4).score_section = NaN;
+source.observations(4).audio_sha256 = '';
+source.observations(4).audio_duration_s = NaN;
+write_json(fixture.catalog,source);
+references = fixture.references(1:3,:); % No human decisions; no reference for missing mapping.
+references.source_catalog_sha256(:) = string(hash_file(fixture.catalog));
+references.manifest_sha256(:) = string(hash_file(manifest_file));
+writetable(references,fixture.review);
+state = execute_review(testCase,fixture);
+verifyTrue(testCase,state.reviewed_catalog.score_section_mapping_applied);
+verifyEqual(testCase,state.reviewed_catalog.annotations_sha256,source.annotations_sha256);
+verifyEqual(testCase,state.TEMPO(1).score_section,9);
+verifyEqual(testCase,state.TEMPO(1).bounds_bpm,[102;138]); % JSON column vectors.
+verifyFalse(testCase,any([state.TEMPO.eligible_flag]));
+verifyEqual(testCase,state.TEMPO(4).status,"unresolved");
+source.observations(1).score_section = 8;
+write_json(fixture.catalog,source);
+verifyError(testCase,@() execute_review(testCase,fixture),'OrchestraTempoReview:ManifestMappingMismatch');
+end
+
 function state = execute_review(testCase,fixture)
 orchestra_tempo_review_overrides = struct('study_path',fixture.root, ...
     'source_catalog_file',fixture.catalog,'review_file',fixture.review, ...
