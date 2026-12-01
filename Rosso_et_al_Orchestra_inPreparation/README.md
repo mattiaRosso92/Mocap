@@ -149,7 +149,7 @@ Each denominator, raw magnitude, normalized display value and all-zero flag
 is saved. Zero patterns remain finite and zero. These maps show relative
 spatial distributions, not comparable absolute movement amplitudes across
 recordings. Z remains an unmeasured placeholder. Track IDs remain unchanged;
-activity exclusions are deferred.
+production activity exclusions await corrected section annotations and mapping.
 
 `CFG.block3.matrix_labels_flag=true` adds provisional labels to activation
 matrices, using `orchestra_provisional_labels.csv`. Its 64 instrument/member
@@ -585,41 +585,87 @@ Block 2 exposes these settings:
 ```matlab
 CFG.block2.exclude_inactive_flag = true;
 CFG.block2.activity_file = fullfile(path_study,'reviewed_activity_catalog.json');
+CFG.block2.playing_threshold = .20; % Initial choice; vary for sensitivity analyses.
+CFG.block2.orchestra_modes = ["playing" "silent"];
 CFG.block2.bad_marker_noise_ratio = 1e-6;
 CFG.block2.bad_marker_seed = 0;
 ```
 
-The default flag is false. A catalog is required when enabled; its top-level
-fields are `contract_version=1`, `analysis_unit='existing_movement_segment'`
-and `observations`. Each observation contains:
+The default exclusion flag remains false while corrected inputs are pending.
+When enabled, Blocks 2 and 3 run both modes in separate directories; full-piece
+estimation and visualization are shared and run once. Either mode can also be
+selected alone. The threshold is a fraction in `[0,1]`, not a 0–100 percentage.
 
-- `piece`, `recording`, `segment_index`, `segment_label`: the exact manifest key.
-- `manifest_sha256`: the unchanged motion manifest's SHA-256 digest.
+PK's report defines `Prop` as **bars played divided by bars in that section**:
+0 means no playing and 1 means playing in every bar. Subgroup proportions are
+means across score instruments, not measurements of each musician's elapsed
+playing time. The pipeline uses a reviewed per-track mapping of these fractions;
+it does not infer a player's score part from the provisional display labels.
+
+- **Playing orchestra:** retain measured trajectories where `Prop >= threshold`;
+  assign tracks with `Prop < threshold` to `bad_markers`.
+- **Silent orchestra:** retain measured trajectories where `Prop < threshold`;
+  assign tracks with `Prop >= threshold` to `bad_markers`.
+- Equality belongs to Playing. These are exact complements for known fractions.
+  “Silent” is the requested label for the below-threshold population: it can
+  include occasional playing and is not an instantaneous-rest analysis.
+- Unknown fractions hold **both** analyses for review. An empty retained
+  population produces `no_retained_markers` in the core index and no GED;
+  an entirely empty mode still exports an empty figure catalog.
+
+The new catalog has `contract_version=2`,
+`analysis_unit='existing_movement_segment'`, and `observations`. Each row has:
+
+- `piece`, `recording`, `segment_index`, `segment_label`: exact manifest key.
+- `manifest_sha256`: hash of the unchanged movement manifest.
+- `score_section`: positive PK section ID matching the manifest's explicit
+  `score_section` column; no inference from letter labels or row numbers.
 - `status`: `reviewed` permits estimation; other statuses await review.
-- `track_ids`: the complete ordered numeric ID list from the trajectory CSV.
-- `playing_status`: one `active`, `inactive`, `partial` or `unknown` entry per ID.
-- `annotation_source`: the source supporting that window-specific assignment.
+- `track_ids`: complete ordered numeric trajectory IDs.
+- `playing_proportion`: one fraction in `[0,1]` per ID; `null`/NaN is unknown.
+- `proportion_basis`: `bars_played`, as defined in PK's present documentation.
+- `annotation_source`: documentation supporting the reviewed assignments.
 
-Only `inactive` markers are replaced; `partial` markers retain measured
-trajectories. Missing, unreviewed or unknown assignments receive the explicit
-`activity_review` status and are not analyzed. Stale manifests and mismatched
-track lists are errors. The conductor must not be classified as inactive
-merely because it is absent from an instrumental playing table. Reviewed
-window membership does not verify the separately provisional musician labels.
+Missing/unreviewed mappings yield `activity_review`; malformed fractions, stale
+manifests, wrong score sections and mismatched track lists are errors. Never
+classify the conductor as silent simply because the instrumental table omits
+that role. Its treatment still requires an explicit reviewed decision.
 
-The pipeline maps numeric IDs to current marker positions, passes `bad_markers`
-to the estimator, and saves requested and realized replacement provenance.
-Catalog content, noise ratio and seed enter a separate segment-cache signature;
-original trajectories and existing results are preserved. Full pieces do not
-use section-specific replacement. Updating estimator source also changes the
-existing source-hashed routes, including otherwise unchanged default runs.
+Historical contract-1 `playing_status` catalogs remain supported by explicitly
+setting `orchestra_modes="inactive_only"`: only `inactive` is replaced and
+`partial` remains measured. Status labels cannot stand in for numerical
+proportions in the new Playing/Silent analyses.
 
-All figure types identify activity replacement, with replaced-marker counts
-in spatial titles and per-segment landscape legends. The report builder checks
-that the published mask matches its activity metadata and builds separate
-reports for measured and activity-replaced segment results. It never silently
-combines those policies. The existing production gallery still contains
-measured-marker results.
+The pipeline passes marker **positions** to the unchanged estimator. Excluded
+coordinates receive tiny independent noise over the entire filtering input;
+continuous filtering and the original channel/component dimensions are retained.
+No instantaneous time masks, temporal zeroing, or proportional amplitude weights
+are introduced. Catalog hash, threshold, mode, noise ratio and seed enter the
+segment cache identity. Saved results record proportions, retained/excluded IDs,
+section ID and the realized toolbox noise metadata. Changing these settings
+preserves previous outputs and does not change full-piece output paths.
+
+All figure types identify the selected orchestra mode and replaced-marker
+counts. Build the explorer with repeated `--visualization-path` arguments for
+both mode-specific directories in `CFG.block2.orchestra_runs` (and each desired
+calibration/frequency/filter-context run). Its upstream **Section orchestra**
+selector switches between **Playing orchestra** and **Silent orchestra**,
+preserving the selection through navigation. Full pieces ignore this selector.
+The report validates complementary masks and refuses to combine different
+thresholds; use separate reports for threshold sensitivity analyses.
+
+Existing unmasked production figures remain **Measured orchestra (all
+musicians)**. They are never relabelled as thresholded Playing results. The
+Playing/Silent options remain disabled when their catalogs are absent. Empty
+populations are reported as unavailable observations, without fabricated plots.
+
+On 1 December, all **66 MATLAB study tests and 21 Python tests passed**.
+Checks cover exact threshold equality and complementary masks, direct toolbox
+agreement under both calibrations and filtering contexts, changed-threshold
+cache separation, unknown annotations, empty retained populations, figure
+metadata, legacy catalogs, and provisional beat normalization. No toolbox source
+changed. The updated measured-data explorer retains all 9,118 previous figures
+across eight configurations; thresholded production results remain pending.
 
 **Production activity assignment is pending.** `Sections_annotations` contains
 playing proportions for Peter's score sections, not their correspondence to
@@ -636,7 +682,9 @@ the movement sample windows. The read-only audit found no ELAN file or crosswalk
 `Prop=0` supports inactivity throughout the annotated score section; a partial
 bar proportion does not locate its rests. Section numbers cannot be joined
 directly to movement-segment indices. An ELAN section-tier crosswalk or a
-reviewed per-movement-window track-status catalog is needed for production.
+reviewed per-movement-window proportion catalog is needed for production. Corrected
+PK annotations and Kiersten's replacement section boundaries/WAVs are still awaited;
+no production thresholded Playing/Silent analysis has been run.
 Violin A/B, some doubled winds/brass and generic percussion labels also need
 explicit score-part correspondence; recording identities remain provisional.
 
@@ -712,8 +760,8 @@ not-playing exclusions await the required activity mapping.
 | 3 — Segment tempo | **PK section-tempo ±15% MIR bounds implemented; awaiting new section WAVs/mappings.** The previous provisional normalized explorer remains available. | **The old letter intervals can contain tempo/structural changes and must be superseded.** New manifests need explicit `score_section` IDs; no assignment by index/label. Beat-unit interpretation, bounds adequacy, stability and WAV-to-motion alignment still need verification. The 351 old broad-search candidates remain unaccepted and are not recomputed or relabelled. |
 | 4 — Spatial displays | Complete: both calibrations, segment contexts and frequency references exported | Absolute coordinates and XY norms retain signed cores and record their display denominators; patterns use each observation's empirical leading-component maximum. |
 | 5 — Musician labels | Complete: 2,862 provisional labelled matrices across full pieces and all segment configurations | Uses the named Carmen demo's numeric-ID assignments, retaining Track_ID beside each label. **Peter Keller must double-check by visual inspection**: recording-specific correspondence is unverified and historical violin assignments differ. |
-| 6 — Annotation-based weighting/masking of non-playing musicians | **Tiny-noise replacement implemented and audited in the existing estimator and Block 2; production mapping pending** | Full dimensionality and continuous filtering are retained. Await Kiersten's new PK-section movement boundaries and resolve score-part identities. Partial activity is not weighted; the existing gallery still uses measured trajectories. |
-| 3+6 — Section/tempo/weighting integration | Awaiting replacement section data | Use the same explicit PK section ID for new WAV tempo priors, continuous-motion covariance windows and activity annotations. Verify recording-specific sample/time correspondence; old letter indices are not a crosswalk. |
+| 6 — Annotation-based weighting/masking of non-playing musicians | **Playing/Silent complementary section analyses implemented with configurable 20% threshold and explorer selector; production rerun pending.** | PK's current proportions measure bars played. Playing retains ≥20%, Silent retains <20%; excluded markers receive tiny independent noise. Await corrected PK annotations, new section boundaries and reviewed track/score-part mappings. Current production figures remain unmasked. |
+| 3+6 — Section/tempo/weighting integration | Awaiting replacement section data | Use the same explicit PK section ID for new WAV tempo priors, continuous-motion covariance windows and Playing/Silent proportion annotations. Verify recording-specific sample/time correspondence; old letter indices are not a crosswalk. |
 
 The November 29 provisional production run completed **1,404 new segment cores**: 351
 segments under both calibrations and both filtering contexts. The explorer

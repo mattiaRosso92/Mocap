@@ -168,6 +168,128 @@ verifyEqual(testCase,saved.GED.bad_markers,2);
 verifyEqual(testCase,saved.GED.frex_norm,[.5;1;2],'AbsTol',1e-12);
 end
 
+function testThresholdComplementsMatchToolboxAndKeepEqualityInPlaying(testCase)
+fixture = make_threshold_fixture();
+cleanup = onCleanup(@() rmdir(fixture.root,'s'));
+for calibration = ["physical" "legacy"]
+    for context = ["continuous_recording" "cropped_segment"]
+        state = execute_pipeline(testCase,fixture,true,context,calibration,false,false,"hz",1e-6,0,["playing" "silent"]);
+        verifyEqual(testCase,numel(state.SEG_RUNS),2);
+        verifyNotEqual(testCase,state.CFG.block2.orchestra_runs(1).output_path, ...
+            state.CFG.block2.orchestra_runs(2).output_path);
+        for modei = 1:2
+            row = state.SEG_RUNS{modei}(1,:);
+            saved = load(row.CoreFile);
+            excluded = 2;
+            if modei == 2; excluded = [1 3]; end
+            verifyEqual(testCase,saved.GED.bad_markers,excluded);
+            verifyEqual(testCase,saved.analysis_info.marker_noise.playing_threshold,.20);
+            track_ids = [11 7 42];
+            verifyEqual(testCase,saved.analysis_info.marker_noise.retained_track_ids, ...
+                track_ids(setdiff(1:3,excluded)));
+            input = fixture.xyz;
+            bounds = fixture.bounds(1,1):fixture.bounds(1,2);
+            bad_segments = setdiff(1:size(input,2),bounds);
+            if context == "cropped_segment"; input = input(:,bounds); bad_segments = []; end
+            expected = FREQNESS_NetworkEstimation_Mocap(input,saved.frex,25, ...
+                'ncomps',2,'fwidth',saved.GED.fwhm,'interpolate_gaps',false, ...
+                'bad_segments',bad_segments,'bad_markers',excluded, ...
+                'bad_marker_noise_ratio',1e-6,'bad_marker_seed',0);
+            verifyEqual(testCase,saved.GED.evals,expected.evals,'AbsTol',1e-12);
+            verifyEqual(testCase,saved.GED.pats,expected.pats,'AbsTol',1e-12);
+            verifyEqual(testCase,size(saved.GED.evals),[9 3]);
+        end
+        verifyEqual(testCase,state.SEG_RUNS{2}.Status(2),"no_retained_markers");
+        verifyEqual(testCase,state.SEG_RUNS{2}.RetainedMarkers(2),0);
+        verifyEqual(testCase,state.SEG_RUNS{2}.CoreFile(2),"");
+    end
+end
+end
+
+function testThresholdChangesCachesAndUnknownProportionsHoldBothModes(testCase)
+fixture = make_threshold_fixture();
+cleanup = onCleanup(@() rmdir(fixture.root,'s'));
+first = execute_pipeline(testCase,fixture,true,"continuous_recording","physical",true,false,"hz",1e-6,0,["playing" "silent"]);
+second = execute_pipeline(testCase,fixture,true,"continuous_recording","physical",true,false,"hz",1e-6,0,["playing" "silent"]);
+verifyEqual(testCase,second.FULL.Status,"existing");
+verifyEqual(testCase,second.SEG_RUNS{1}.Status,repmat("existing",2,1));
+changed = execute_pipeline(testCase,fixture,true,"continuous_recording","physical",true,false,"hz",1e-6,0,["playing" "silent"],.21);
+verifyEqual(testCase,changed.FULL.Status,"existing");
+verifyNotEqual(testCase,changed.CFG.block2.output_path,first.CFG.block2.output_path);
+saved = load(changed.SEG_RUNS{1}.CoreFile(1));
+verifyEqual(testCase,saved.GED.bad_markers,[1 2]); % Exactly .20 no longer retained.
+catalog = jsondecode(fileread(fixture.activity_file));
+original = catalog;
+catalog.observations(1).playing_proportion(2) = NaN;
+write_json(fixture.activity_file,catalog);
+held = execute_pipeline(testCase,fixture,true,"cropped_segment","physical",false,false,"hz",1e-6,0,["playing" "silent"]);
+verifyEqual(testCase,held.SEG_RUNS{1}.Status(1),"activity_review");
+verifyEqual(testCase,held.SEG_RUNS{2}.Status(1),"activity_review");
+catalog = original; catalog.observations(1).playing_proportion(2) = 20;
+write_json(fixture.activity_file,catalog);
+verifyError(testCase,@() execute_pipeline(testCase,fixture,true,"cropped_segment","physical",false,false,"hz",1e-6,0,"playing"), ...
+    'Orchestra:InvalidActivityProportion');
+catalog = original; catalog.observations(1).score_section = 88;
+write_json(fixture.activity_file,catalog);
+verifyError(testCase,@() execute_pipeline(testCase,fixture,true,"cropped_segment","physical",false,false,"hz",1e-6,0,"playing"), ...
+    'Orchestra:ActivitySectionMismatch');
+end
+
+function testThresholdCatalogsAndBeatNormalizationKeepModesSeparate(testCase)
+fixture = make_threshold_fixture();
+cleanup = onCleanup(@() rmdir(fixture.root,'s'));
+state = execute_pipeline(testCase,fixture,true,"continuous_recording","physical",false,true,"beat",1e-6,0,["playing" "silent"]);
+for modei = 1:2
+    path = fullfile(state.CFG.block2.orchestra_runs(modei).visual_path,'segment_piece');
+    selection = jsondecode(fileread(fullfile(path,'figure_catalog_selection.json')));
+    catalog = jsondecode(fileread(fullfile(path,selection.catalog)));
+    verifyEqual(testCase,string(catalog.settings.orchestra_mode),state.CFG.block2.orchestra_runs(modei).mode);
+    verifyEqual(testCase,catalog.settings.playing_threshold,.20);
+    verifyEqual(testCase,numel(catalog.observations),3-modei);
+    verifyTrue(testCase,contains(lower(string(catalog.overlays.title)),state.CFG.block2.orchestra_runs(modei).mode));
+    saved = load(state.SEG_RUNS{modei}.CoreFile(1));
+    verifyEqual(testCase,saved.GED.frex_norm,[.5;1;2],'AbsTol',1e-12);
+    verifyEqual(testCase,saved.analysis_info.normalization_status,"provisional");
+end
+end
+
+function testEmptySilentPopulationExportsAnEmptyCatalog(testCase)
+fixture = make_threshold_fixture();
+cleanup = onCleanup(@() rmdir(fixture.root,'s'));
+catalog = jsondecode(fileread(fixture.activity_file));
+catalog.observations(1).playing_proportion = [1 1 1];
+write_json(fixture.activity_file,catalog);
+state = execute_pipeline(testCase,fixture,true,"continuous_recording","physical",false,true,"hz",1e-6,0,["playing" "silent"]);
+verifyEqual(testCase,state.SEG_RUNS{2}.Status,repmat("no_retained_markers",2,1));
+path = fullfile(state.CFG.block2.orchestra_runs(2).visual_path,'segment_piece');
+selection = jsondecode(fileread(fullfile(path,'figure_catalog_selection.json')));
+empty_catalog = jsondecode(fileread(fullfile(path,selection.catalog)));
+verifyEmpty(testCase,empty_catalog.observations);
+verifyEmpty(testCase,empty_catalog.overlays);
+verifyEqual(testCase,string(empty_catalog.settings.orchestra_mode),"silent");
+end
+
+function fixture = make_threshold_fixture()
+fixture = make_fixture();
+manifest = readtable(fixture.manifest_file,'TextType','string');
+manifest.score_section = [9;1]; % Explicit PK IDs, not inferred segment indices.
+writetable(manifest,fixture.manifest_file);
+catalog = jsondecode(fileread(fixture.activity_file));
+catalog.contract_version = 2;
+catalog.observations = rmfield(catalog.observations,'playing_status');
+tempo = jsondecode(fileread(fixture.tempo_file));
+for rowi = 1:2
+    catalog.observations(rowi).manifest_sha256 = sha256_file(fixture.manifest_file);
+    catalog.observations(rowi).score_section = manifest.score_section(rowi);
+    catalog.observations(rowi).proportion_basis = 'bars_played';
+    catalog.observations(rowi).playing_proportion = [.20 .199 1];
+    if rowi == 2; catalog.observations(rowi).playing_proportion = [1 .8 1]; end
+    tempo.observations(rowi).manifest_sha256 = sha256_file(fixture.manifest_file);
+end
+write_json(fixture.activity_file,catalog);
+write_json(fixture.tempo_file,tempo);
+end
+
 function fixture = make_fixture()
 fixture.root = tempname;
 fixture.data_path = fullfile(fixture.root,'data');
@@ -229,12 +351,14 @@ write_json(fixture.tempo_file,struct('contract_version',1,'analysis_unit','exist
     'observations',vertcat(tempo_rows{:})));
 end
 
-function state = execute_pipeline(testCase,fixture,enabled,context,calibration,run_full,run_visual,reference,ratio,seed)
+function state = execute_pipeline(testCase,fixture,enabled,context,calibration,run_full,run_visual,reference,ratio,seed,modes,threshold)
 if nargin < 6; run_full = false; end
 if nargin < 7; run_visual = false; end
 if nargin < 8; reference = "hz"; end
 if nargin < 9; ratio = 1e-6; end
 if nargin < 10; seed = 0; end
+if nargin < 11; modes = "inactive_only"; end
+if nargin < 12; threshold = .20; end
 code = testCase.TestData.pipeline_text;
 start = strfind(code,'%% BLOCK 0 -'); code = code(start(1):end);
 code = strrep(code,'script_file = mfilename(''fullpath'');', ...
@@ -247,6 +371,10 @@ code = strrep(code,'CFG.block2.exclude_inactive_flag = false;', ...
     sprintf('CFG.block2.exclude_inactive_flag = logical(%d);',enabled));
 code = strrep(code,'CFG.block2.activity_file = '''';', ...
     sprintf('CFG.block2.activity_file = ''%s'';',fixture.activity_file));
+code = strrep(code,'CFG.block2.orchestra_modes = ["playing" "silent"];', ...
+    sprintf('CFG.block2.orchestra_modes = [%s];',join('"'+modes+'"',' ')));
+code = strrep(code,'CFG.block2.playing_threshold = .20;', ...
+    sprintf('CFG.block2.playing_threshold = %.17g;',threshold));
 code = strrep(code,'CFG.block2.bad_marker_noise_ratio = 1e-6;', ...
     sprintf('CFG.block2.bad_marker_noise_ratio = %.17g;',ratio));
 code = strrep(code,'CFG.block2.bad_marker_seed = 0;',sprintf('CFG.block2.bad_marker_seed = %d;',seed));
@@ -269,6 +397,7 @@ code = strrep(code,'CFG.block1.run_flag = true;',sprintf('CFG.block1.run_flag = 
 code = strrep(code,'CFG.block3.run_flag = false;',sprintf('CFG.block3.run_flag = logical(%d);',run_visual));
 evalc(code);
 state.CFG = CFG; state.SEG = SEG;
+state.SEG_RUNS = SEG_RUNS;
 if exist('FULL','var'); state.FULL = FULL; end
 end
 
