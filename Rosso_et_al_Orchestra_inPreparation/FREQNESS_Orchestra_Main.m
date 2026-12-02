@@ -68,10 +68,13 @@ CFG.block2.segment_labels = strings(0,1); % Empty = all manifest labels.
 % covariances. The alternative preserves the previous cropped-input cores.
 CFG.block2.filter_context = validatestring( ...
     'continuous_recording',{'continuous_recording','cropped_segment'});
-% Only reviewed, manifest-matched whole-window inactivity is eligible.
-% Partial playing remains measured; score-section numbers are never inferred.
+% Enable only after corrected score sections and track annotations are mapped.
+% Prop is bars played / section bars, not an elapsed-time fraction.
 CFG.block2.exclude_inactive_flag = false;
 CFG.block2.activity_file = '';
+CFG.block2.playing_threshold = .20; % Initial choice; vary in later sensitivity analyses.
+CFG.block2.orchestra_modes = ["playing" "silent"]; % Complementary section runs.
+% 'inactive_only' retains the previous contract-1, fully-inactive-only analysis.
 CFG.block2.bad_marker_noise_ratio = 1e-6; % SD / median positive active-coordinate SD.
 CFG.block2.bad_marker_seed = 0;
 
@@ -211,6 +214,12 @@ end
 validateattributes(CFG.block2.exclude_inactive_flag,{'logical'},{'scalar'});
 exclude_inactive_flag = CFG.block2.exclude_inactive_flag;
 if exclude_inactive_flag
+    validateattributes(CFG.block2.playing_threshold,{'numeric'}, ...
+        {'real','finite','scalar','>=',0,'<=',1});
+    orchestra_modes = string(CFG.block2.orchestra_modes(:)');
+    assert(~isempty(orchestra_modes) && numel(unique(orchestra_modes)) == numel(orchestra_modes) && ...
+        all(ismember(orchestra_modes,["playing" "silent" "inactive_only"])), ...
+        'Orchestra:InvalidOrchestraModes','Select unique playing/silent modes, or inactive_only for old catalogs.');
     validateattributes(CFG.block2.bad_marker_noise_ratio,{'numeric'}, ...
         {'real','finite','scalar','positive'});
     validateattributes(CFG.block2.bad_marker_seed,{'numeric'}, ...
@@ -225,16 +234,27 @@ if exclude_inactive_flag
     activity_catalog = jsondecode(activity_source);
     assert(isstruct(activity_catalog) && isscalar(activity_catalog) && ...
         all(isfield(activity_catalog,{'contract_version','analysis_unit','observations'})) && ...
-        isequal(activity_catalog.contract_version,1) && ...
+        ismember(activity_catalog.contract_version,[1 2]) && ...
         strcmp(activity_catalog.analysis_unit,'existing_movement_segment'), ...
         'Orchestra:InvalidActivityCatalog', ...
-        'Expected contract_version=1 and analysis_unit=existing_movement_segment.');
+        'Expected activity contract version 1 or 2 and analysis_unit=existing_movement_segment.');
+    threshold_activity_flag = activity_catalog.contract_version == 2;
+    assert((threshold_activity_flag && all(ismember(orchestra_modes,["playing" "silent"]))) || ...
+        (~threshold_activity_flag && isequal(orchestra_modes,"inactive_only")), ...
+        'Orchestra:ActivityProportionsRequired', ...
+        'Playing/silent runs require contract-2 playing proportions; old status catalogs require inactive_only.');
     activity_rows = activity_catalog.observations;
     activity_keys = table(strings(0,1),strings(0,1),zeros(0,1),strings(0,1), ...
         'VariableNames',{'Piece','Recording','SegmentIndex','SegmentLabel'});
     if ~isempty(activity_rows)
         required_activity_fields = {'piece','recording','segment_index','segment_label', ...
-            'manifest_sha256','status','track_ids','playing_status','annotation_source'};
+            'manifest_sha256','status','track_ids','annotation_source'};
+        if threshold_activity_flag
+            required_activity_fields = [required_activity_fields ...
+                {'score_section','playing_proportion','proportion_basis'}];
+        else
+            required_activity_fields{end+1} = 'playing_status';
+        end
         assert(isstruct(activity_rows) && all(isfield(activity_rows,required_activity_fields)), ...
             'Orchestra:InvalidActivityCatalog','Activity observation fields are incomplete.');
         activity_indices = [activity_rows.segment_index]';
@@ -250,6 +270,9 @@ if exclude_inactive_flag
             'Orchestra:InvalidActivityCatalog', ...
             'Activity keys must be nonempty and unique by piece/recording/index/label.');
     end
+else
+    orchestra_modes = "measured";
+    threshold_activity_flag = false;
 end
 
 % Resolve the current checkout's estimator and selected calibration helper.
@@ -346,21 +369,46 @@ if continuous_context_flag
     CFG.block2.results_path = fullfile(CFG.common.output_path,filter_output_tag, ...
         [analysis_tag '_continuous_recording_' segment_settings_signature(1:12)]);
 end
+base_segment_path = CFG.block2.results_path;
+base_segment_signature = segment_settings_signature;
+orchestra_runs = repmat(struct('mode',"",'results_path','', ...
+    'output_path','','visual_path','','settings_signature',''),numel(orchestra_modes),1);
+for orchestrai = 1:numel(orchestra_modes)
+    orchestra_mode = orchestra_modes(orchestrai);
+    CFG.block2.results_path = base_segment_path;
+    segment_settings_signature = base_segment_signature;
 if exclude_inactive_flag
     activity_settings = struct('contract_version',1, ...
         'segment_settings_signature',string(segment_settings_signature), ...
         'policy',"independent_white_noise",'activity_catalog_sha256',string(activity_sha256), ...
         'noise_sd_ratio',CFG.block2.bad_marker_noise_ratio,'seed',CFG.block2.bad_marker_seed, ...
         'scope',"complete_filtering_input",'partial_policy',"retain_measured_trajectory");
+    if threshold_activity_flag
+        activity_settings.contract_version = 2;
+        activity_settings.orchestra_mode = orchestra_mode;
+        activity_settings.playing_threshold = CFG.block2.playing_threshold;
+        activity_settings.partial_policy = "threshold_on_bars_played_proportion";
+    end
     signature_engine.update(uint8(jsonencode(activity_settings)));
     signature_bytes = typecast(signature_engine.digest(),'uint8');
     segment_settings_signature = lower(reshape(dec2hex(signature_bytes,2)',1,[]));
     CFG.block2.results_path = [CFG.block2.results_path ...
         '_inactive_noise_' segment_settings_signature(1:12)];
+    if threshold_activity_flag
+        CFG.block2.results_path = [CFG.block2.results_path '_' char(orchestra_mode)];
+    end
 end
 CFG.block2.output_path = fullfile(CFG.block2.results_path,'02_Core_SegmentPiece');
 CFG.block3.segment_output_path = fullfile(CFG.block2.results_path, ...
     '03_Visualization','leading_H2_empirical_peak_magnitude');
+orchestra_runs(orchestrai) = struct('mode',orchestra_mode, ...
+    'results_path',CFG.block2.results_path,'output_path',CFG.block2.output_path, ...
+    'visual_path',CFG.block3.segment_output_path,'settings_signature',segment_settings_signature);
+end
+CFG.block2.orchestra_runs = orchestra_runs;
+CFG.block2.results_path = orchestra_runs(1).results_path;
+CFG.block2.output_path = orchestra_runs(1).output_path;
+CFG.block3.segment_output_path = orchestra_runs(1).visual_path;
 
 
 %% BLOCK 1 - CORE ANALYSIS OF FULL PIECES
@@ -526,6 +574,12 @@ end
 %% BLOCK 2 - CORE ANALYSIS OF MUSICAL SECTIONS
 
 if CFG.block2.run_flag
+    SEG_RUNS = cell(numel(orchestra_runs),1);
+    for orchestrai = 1:numel(orchestra_runs)
+    orchestra_mode = orchestra_runs(orchestrai).mode;
+    segment_settings_signature = orchestra_runs(orchestrai).settings_signature;
+    CFG.block2.results_path = orchestra_runs(orchestrai).results_path;
+    CFG.block2.output_path = orchestra_runs(orchestrai).output_path;
     path_data = fullfile(CFG.common.data_path,'segment-piece-data-fixed-despiked');
     assert(isfolder(path_data),'Segment-piece data directory not found: %s',path_data);
     files = dir(fullfile(path_data,'*','*','segments_manifest.csv'));
@@ -572,6 +626,11 @@ if CFG.block2.run_flag
             SEG.ActivityStatus = repmat("not_selected",nsegments,1);
             SEG.ActivityReviewReason = strings(nsegments,1);
             SEG.ReplacedMarkers = nan(nsegments,1);
+            if threshold_activity_flag
+                SEG.OrchestraMode = repmat(orchestra_mode,nsegments,1);
+                SEG.PlayingThreshold = repmat(CFG.block2.playing_threshold,nsegments,1);
+                SEG.RetainedMarkers = nan(nsegments,1);
+            end
         end
         if beat_reference_flag
             SEG.TempoStatus = repmat("not_selected",nsegments,1);
@@ -628,7 +687,26 @@ if CFG.block2.run_flag
                     SEG.ActivityReviewReason(segi) = "Activity mapping has not been reviewed for this movement window.";
                     continue
                 end
-                playing_status = string(this_activity.playing_status(:));
+                if threshold_activity_flag
+                    assert(strcmp(this_activity.proportion_basis,'bars_played'), ...
+                        'Orchestra:InvalidActivityCatalog','playing_proportion must refer to bars_played.');
+                    validateattributes(this_activity.score_section,{'numeric'}, ...
+                        {'real','finite','scalar','integer','positive'});
+                    assert(ismember('score_section',manifest.Properties.VariableNames) && ...
+                        isequal(this_activity.score_section,manifest.score_section(segi)), ...
+                        'Orchestra:ActivitySectionMismatch','Activity and movement must name the same explicit PK score_section.');
+                    playing_proportion = this_activity.playing_proportion(:);
+                    validateattributes(playing_proportion,{'numeric'},{'real','vector'});
+                    assert(all(isnan(playing_proportion) | (isfinite(playing_proportion) & ...
+                        playing_proportion >= 0 & playing_proportion <= 1)), ...
+                        'Orchestra:InvalidActivityProportion','Use fractions in [0,1], with NaN for unknown; not percentages in [0,100].');
+                    playing_status = repmat("partial",size(playing_proportion));
+                    playing_status(playing_proportion == 0) = "inactive";
+                    playing_status(playing_proportion == 1) = "active";
+                    playing_status(isnan(playing_proportion)) = "unknown";
+                else
+                    playing_status = string(this_activity.playing_status(:));
+                end
                 assert(all(ismember(playing_status,["active" "inactive" "partial" "unknown"])), ...
                     'Orchestra:InvalidActivityCatalog', ...
                     'playing_status must contain active, inactive, partial or unknown.');
@@ -783,7 +861,23 @@ if CFG.block2.run_flag
                     numel(playing_status) == numel(track_ids), ...
                     'Orchestra:ActivityTrackMismatch', ...
                     'Activity track_ids/statuses must cover the complete CSV track order: %s.',source_file);
-                bad_markers = find(playing_status == "inactive")'; % Marker POSITIONS, not trajectory IDs.
+                if threshold_activity_flag
+                    % Exact complements: equality belongs to Playing. Unknowns
+                    % were held above and can never enter the negative mask.
+                    mask_retained = playing_proportion >= CFG.block2.playing_threshold;
+                    if orchestra_mode == "silent"; mask_retained = ~mask_retained; end
+                    bad_markers = find(~mask_retained)'; % Marker POSITIONS, not IDs.
+                    SEG.RetainedMarkers(segi) = nnz(mask_retained);
+                    SEG.ReplacedMarkers(segi) = numel(bad_markers);
+                    if ~any(mask_retained)
+                        SEG.Status(segi) = "no_retained_markers";
+                        SEG.CoreFile(segi) = "";
+                        SEG.ActivityReviewReason(segi) = "No musicians meet this mode's threshold; no noise-only GED is estimated.";
+                        continue
+                    end
+                else
+                    bad_markers = find(playing_status == "inactive")';
+                end
                 assert(numel(bad_markers) < numel(track_ids),'Orchestra:NoActiveMarkers', ...
                     'At least one measured marker must remain in %s.',source_file);
                 bad_marker_options = {'bad_markers',bad_markers, ...
@@ -791,6 +885,9 @@ if CFG.block2.run_flag
                     'bad_marker_seed',CFG.block2.bad_marker_seed};
                 SEG.ReplacedMarkers(segi) = numel(bad_markers);
                 SEG.ActivityReviewReason(segi) = "Reviewed whole-window inactivity; partial playing remains measured.";
+                if threshold_activity_flag
+                    SEG.ActivityReviewReason(segi) = orchestra_mode + " orchestra; threshold on bars played, not exact rest intervals.";
+                end
             end
             this_values = this_data{:,:}; % [frames x (1 + 2*ntracks)].
             frame = this_values(:,1);
@@ -1006,6 +1103,13 @@ if CFG.block2.run_flag
                     'partial_track_ids',track_ids(playing_status == "partial"), ...
                     'noise_sd_ratio',CFG.block2.bad_marker_noise_ratio,'seed',CFG.block2.bad_marker_seed, ...
                     'scope',"complete_filtering_input",'observation',this_activity);
+                if threshold_activity_flag
+                    analysis_info.coordinate_policy = "csv_xy_zero_z_with_threshold_marker_noise";
+                    analysis_info.marker_noise.orchestra_mode = orchestra_mode;
+                    analysis_info.marker_noise.playing_threshold = CFG.block2.playing_threshold;
+                    analysis_info.marker_noise.proportion_basis = "bars_played";
+                    analysis_info.marker_noise.retained_track_ids = track_ids(mask_retained);
+                end
             end
 
             SEG.ntracks(segi) = ntracks;
@@ -1088,10 +1192,15 @@ if CFG.block2.run_flag
     SEG = vertcat(segment_tables{:});
     if ~isfolder(CFG.block2.output_path); mkdir(CFG.block2.output_path); end
     writetable(SEG,fullfile(CFG.block2.output_path,'core_index.csv'))
-    fprintf('\nSections: %d saved, %d reused, %d missing, %d tempo review, %d activity review, %d not selected.\n', ...
+    fprintf('\nSections (%s): %d saved, %d reused, %d missing, %d tempo review, %d activity review, %d empty selection, %d not selected.\n', ...
+        orchestra_mode, ...
         nnz(SEG.Status == "saved"),nnz(SEG.Status == "existing"), ...
         nnz(SEG.Status == "missing_source"),nnz(SEG.Status == "tempo_review"), ...
-        nnz(SEG.Status == "activity_review"),nnz(SEG.Status == "not_selected"));
+        nnz(SEG.Status == "activity_review"),nnz(SEG.Status == "no_retained_markers"),nnz(SEG.Status == "not_selected"));
+    SEG_RUNS{orchestrai} = SEG;
+    end
+    CFG.block2.results_path = orchestra_runs(1).results_path;
+    CFG.block2.output_path = orchestra_runs(1).output_path;
 end
 
 
@@ -1194,22 +1303,32 @@ if CFG.block3.run_flag
     original_visibility = get(groot,'DefaultFigureVisible');
     set(groot,'DefaultFigureVisible',CFG.block3.figure_visibility)
     base_visual_settings = visual_settings;
+    if isfield(CFG.block2,'orchestra_runs')
+        display_runs = CFG.block2.orchestra_runs;
+    else % Existing saved Block-3-only settings remain usable.
+        segment_visual_path = CFG.block3.output_path;
+        if isfield(CFG.block3,'segment_output_path'); segment_visual_path = CFG.block3.segment_output_path; end
+        display_runs = struct('output_path',CFG.block2.output_path, ...
+            'visual_path',segment_visual_path,'mode',"inactive_only");
+    end
     try
+        for orchestrai = 1:numel(display_runs)
         for stagei = 1:numel(CFG.block3.stages)
             this_stage = string(CFG.block3.stages(stagei));
+            if this_stage == "full_piece" && orchestrai > 1; continue; end
             visual_settings = base_visual_settings;
             path_visual = CFG.block3.output_path;
             stage_filter_context = "full_recording";
             if this_stage == "full_piece"
                 path_core = CFG.block1.output_path;
             else
-                path_core = CFG.block2.output_path;
+                path_core = display_runs(orchestrai).output_path;
                 stage_filter_context = "cropped_segment"; % Historical Block-3-only settings.
                 if isfield(CFG.block2,'filter_context')
                     stage_filter_context = string(CFG.block2.filter_context);
                 end
                 if isfield(CFG.block3,'segment_output_path')
-                    path_visual = CFG.block3.segment_output_path;
+                    path_visual = display_runs(orchestrai).visual_path;
                 end
             end
             continuous_display_flag = stage_filter_context == "continuous_recording";
@@ -1217,6 +1336,17 @@ if CFG.block3.run_flag
                 isfield(CFG.block2,'exclude_inactive_flag') && CFG.block2.exclude_inactive_flag;
             if marker_noise_display_flag
                 visual_settings.marker_noise_policy = "independent_white_noise";
+                marker_noise_label = 'Inactive markers replaced with noise';
+                if ismember(display_runs(orchestrai).mode,["playing" "silent"])
+                    visual_settings.orchestra_mode = display_runs(orchestrai).mode;
+                    visual_settings.playing_threshold = CFG.block2.playing_threshold;
+                    visual_settings.proportion_basis = "bars_played";
+                    if display_runs(orchestrai).mode == "playing"
+                        marker_noise_label = sprintf('Playing orchestra (bars played >= %.1f%%)',100*CFG.block2.playing_threshold);
+                    else
+                        marker_noise_label = sprintf('Silent orchestra (bars played < %.1f%%)',100*CFG.block2.playing_threshold);
+                    end
+                end
             end
             support_display_flag = display_frequency_reference == "beat" || continuous_display_flag;
             if continuous_display_flag
@@ -1254,6 +1384,12 @@ if CFG.block3.run_flag
                         saved_noise.marker_noise_info.seed == info.marker_noise.seed, ...
                         'Orchestra:MarkerNoiseContract','Marker-noise provenance is missing or inconsistent: %s.',core_files(filei));
                     this_marker_noise = info.marker_noise;
+                    if isfield(visual_settings,'orchestra_mode')
+                        assert(isfield(this_marker_noise,'orchestra_mode') && ...
+                            this_marker_noise.orchestra_mode == visual_settings.orchestra_mode && ...
+                            this_marker_noise.playing_threshold == visual_settings.playing_threshold, ...
+                            'Orchestra:MarkerNoiseDisplayMismatch','Core mode/threshold differs from this display route.');
+                    end
                     this_marker_noise.toolbox_info = saved_noise.marker_noise_info;
                     replaced_marker_count = numel(info.marker_noise.bad_markers);
                 end
@@ -1457,7 +1593,7 @@ if CFG.block3.run_flag
                 end
                 if marker_noise_display_flag
                     observation_label = observation_label+newline+ ...
-                        sprintf('Inactive markers replaced with noise (n=%d)',replaced_marker_count);
+                        sprintf('%s; replaced markers n=%d',marker_noise_label,replaced_marker_count);
                 end
                 source_stat = dir(core_files(filei));
                 visual_info = struct('source',info,'source_bytes',source_stat.bytes, ...
@@ -1724,6 +1860,21 @@ if CFG.block3.run_flag
             end
             if selected_count == 0
                 warning('Orchestra:NoCoreOutputs','No selected saved cores in %s.',path_core);
+                % An empty complementary population is a recorded result of
+                % selection, not a missing run or a noise-only eigenspectrum.
+                if this_stage == "segment_piece" && CFG.block3.save_flag && ...
+                        isfield(visual_settings,'orchestra_mode')
+                    empty_catalog = struct('stage',this_stage,'settings',visual_settings, ...
+                        'filter_context',stage_filter_context,'observations',struct([]),'overlays',struct([]));
+                    catalog_folder = fullfile(path_visual,this_stage);
+                    if ~isfolder(catalog_folder); mkdir(catalog_folder); end
+                    file_id = fopen(fullfile(catalog_folder,'figure_catalog.json'),'w');
+                    assert(file_id >= 0,'Cannot write empty figure catalog.');
+                    fprintf(file_id,'%s',jsonencode(empty_catalog)); fclose(file_id);
+                    file_id = fopen(fullfile(catalog_folder,'figure_catalog_selection.json'),'w');
+                    assert(file_id >= 0,'Cannot write empty catalog selection.');
+                    fprintf(file_id,'%s',jsonencode(struct('catalog',"figure_catalog.json"))); fclose(file_id);
+                end
                 continue
             end
             observations = vertcat(observations{1:selected_count});
@@ -1795,7 +1946,7 @@ if CFG.block3.run_flag
                     replaced_marker_counts = [this_observations.replaced_marker_count];
                     labels = labels+compose(' [noise n=%d]',replaced_marker_counts(:));
                     group_title = group_title+newline+sprintf( ...
-                        'Inactive markers replaced with noise (n=%d-%d across segments)', ...
+                        '%s; replaced markers n=%d-%d across segments',marker_noise_label, ...
                         min(replaced_marker_counts),max(replaced_marker_counts));
                 end
                 if display_frequency_reference == "beat"
@@ -2056,7 +2207,7 @@ if CFG.block3.run_flag
                             if support_display_flag
                                 title_lines{end+1} = 'x / triangles: at least one contributing segment has limited cycles / bandwidth';
                             end
-                            if marker_noise_display_flag; title_lines{end+1} = 'Inactive markers replaced with noise'; end
+                            if marker_noise_display_flag; title_lines{end+1} = marker_noise_label; end
                             title(ax,title_lines,'Interpreter','none','FontSize',18)
                             legend(ax,'Location','eastoutside','Interpreter','none','FontSize',24)
                             set(ax,'FontSize',24,'Box','off','TickDir','out'); grid(ax,'on')
@@ -2112,6 +2263,7 @@ if CFG.block3.run_flag
                     fclose(file_id);
                 end
             end
+        end
         end
     catch exception
         set(groot,'DefaultFigureVisible',original_visibility)

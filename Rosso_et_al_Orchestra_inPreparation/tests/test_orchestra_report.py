@@ -142,7 +142,7 @@ class ReportTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Duplicate catalog'):
                 report.build_report([physical, physical], root / 'report')
 
-    def test_activity_replacement_metadata_and_separate_reports(self):
+    def test_historical_activity_metadata_stays_distinct_from_measured(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             physical = self.make_catalog(root, 'physical')
@@ -160,13 +160,14 @@ class ReportTest(unittest.TestCase):
             file.write_text(json.dumps(catalog))
             report.build_report(physical, root / 'report')
             payload = json.loads((root / 'report' / 'figure_catalog.json').read_text())
-            observed = payload['datasets']['physical:hz']['segment_piece']['observations'][0]
+            observed = payload['datasets']['physical:hz:inactive_only']['segment_piece']['observations'][0]
             self.assertEqual(observed['marker_noise'], marker_info)
             self.assertEqual(observed['replaced_marker_count'], 1)
             self.assertIn('id="activity-context"', (root / 'report' / 'segments.html').read_text())
             legacy = self.make_catalog(root, 'legacy')
-            with self.assertRaisesRegex(ValueError, 'separate reports'):
-                report.build_report([physical, legacy], root / 'mixed_report')
+            report.build_report([physical, legacy], root / 'mixed_report')
+            mixed = json.loads((root / 'mixed_report' / 'figure_catalog.json').read_text())
+            self.assertEqual(set(mixed['orchestra_modes']), {'measured', 'inactive_only'})
             for field, value in [('bad_markers', [1]), ('excluded_track_ids', [7]),
                                  ('noise_sd_ratio', 0), ('seed', -1), ('activity_status', 'unreviewed')]:
                 invalid = copy.deepcopy(catalog)
@@ -179,6 +180,71 @@ class ReportTest(unittest.TestCase):
             file.write_text(json.dumps(invalid))
             with self.assertRaisesRegex(ValueError, 'marker replacement provenance'):
                 report.build_report(physical, root / 'invalid_report')
+
+    def test_playing_silent_switch_uses_complementary_masks_and_pinned_threshold(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            paths = []
+            for mode in ['playing', 'silent']:
+                path = self.make_catalog(root / mode, 'physical', 'continuous_recording')
+                paths.append(path)
+                file = path / 'segment_piece' / 'figure_catalog.json'
+                catalog = json.loads(file.read_text())
+                catalog['settings'].update(marker_noise_policy='independent_white_noise',
+                    orchestra_mode=mode, playing_threshold=.2, proportion_basis='bars_played')
+                excluded = 2 if mode == 'playing' else 1
+                ids = [7, 42]
+                marker = dict(policy='independent_white_noise', activity_status='reviewed',
+                    scope='complete_filtering_input', annotation_source='synthetic reviewed section',
+                    orchestra_mode=mode, playing_threshold=.2, proportion_basis='bars_played',
+                    bad_markers=[excluded], excluded_track_ids=[ids[excluded-1]],
+                    retained_track_ids=[ids[2-excluded]], noise_sd_ratio=1e-6, seed=0,
+                    observation=dict(status='reviewed', track_ids=ids, score_section=9,
+                                     playing_proportion=[.2, .199], proportion_basis='bars_played'),
+                    toolbox_info=dict(policy='independent_white_noise', noise_sd_ratio=1e-6, seed=0, applied_flag=True))
+                catalog['observations'].update(marker_noise=marker, replaced_marker_count=1)
+                catalog['overlays']['marker_noise_flag'] = True
+                file.write_text(json.dumps(catalog))
+            report.build_report(paths, root / 'report')
+            payload = json.loads((root / 'report' / 'figure_catalog.json').read_text())
+            self.assertEqual(payload['default_orchestra_mode'], 'playing')
+            self.assertEqual(payload['orchestra_modes'], ['playing', 'silent'])
+            self.assertEqual(payload['playing_threshold'], .2)
+            for mode in ['playing', 'silent']:
+                self.assertIn('physical:hz:continuous_recording:'+mode, payload['datasets'])
+            page = (root / 'report' / 'segments.html').read_text()
+            self.assertLess(page.index('id="orchestra"'), page.index('<nav>'))
+            self.assertIn('Playing orchestra', page)
+            self.assertIn('Silent orchestra', page)
+            self.assertIn('orchestra:orchestra.value', page)
+            self.assertIn("orchestra.disabled=stage==='full_piece'", page)
+            silent_file = paths[1] / 'segment_piece' / 'figure_catalog.json'
+            original = json.loads(silent_file.read_text())
+            invalid = copy.deepcopy(original)
+            invalid['settings']['playing_threshold'] = .3
+            silent_file.write_text(json.dumps(invalid))
+            with self.assertRaisesRegex(ValueError, 'different playing thresholds'):
+                report.build_report(paths, root / 'invalid')
+            for field, value in [('bad_markers', [2]), ('playing_threshold', .3),
+                                 ('retained_track_ids', [7]), ('proportion_basis', 'time_played')]:
+                invalid = copy.deepcopy(original)
+                invalid['observations']['marker_noise'][field] = value
+                silent_file.write_text(json.dumps(invalid))
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'marker replacement provenance'):
+                    report.build_report(paths, root / 'invalid')
+
+    def test_measured_archive_never_claims_playing_or_silent_results_exist(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = self.make_catalog(root, 'physical')
+            report.build_report(path, root / 'report')
+            payload = json.loads((root / 'report' / 'figure_catalog.json').read_text())
+            self.assertEqual(payload['orchestra_modes'], ['measured'])
+            self.assertEqual(payload['default_orchestra_mode'], 'measured')
+            self.assertIsNone(payload['playing_threshold'])
+            page = (root / 'report' / 'segments.html').read_text()
+            self.assertIn('disabled>Playing orchestra — pending results', page)
+            self.assertIn('disabled>Silent orchestra — pending results', page)
 
     def test_provisional_matrix_labels_preserve_provenance_and_review_status(self):
         with tempfile.TemporaryDirectory() as folder:
