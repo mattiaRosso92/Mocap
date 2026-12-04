@@ -145,6 +145,37 @@ class TempoReviewPacketTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'candidate x window'):
             self.build()
 
+    def test_edge_interval_is_visible_without_changing_original_audio_or_human_times(self):
+        self.observation.update(edge_exclusion_seconds=.01, usable_duration_s=.08,
+                                usable_start_s=.01, usable_end_s=.09)
+        self.write_catalog(estimation_contract_version=4)
+        audio_before = self.audio.read_bytes()
+        self.build()
+        html = (self.output / 'index.html').read_text()
+        self.assertIn('10 ms per end', html)
+        self.assertIn('0.01–0.09 s (0.08 s usable)', html)
+        self.assertIn('Whole analysed interval candidates', html)
+        self.assertIn('player retains the complete source audio', html)
+        self.assertEqual(self.audio.read_bytes(), audio_before)
+        self.assertEqual(self.read_references()[0]['early_beat_times_s'], '')
+
+    def test_empty_and_malformed_edge_intervals_are_distinguished(self):
+        self.observation.update(edge_exclusion_seconds=.05, usable_duration_s=0,
+                                usable_start_s=None, usable_end_s=None,
+                                whole_candidate_bpm=[None]*3, whole_candidate_strength=[None]*3)
+        self.write_catalog(estimation_contract_version=4)
+        self.build()
+        self.assertIn('empty; no audio remains for MIR estimation',
+                      (self.output / 'index.html').read_text())
+        self.observation.update(usable_duration_s=.05, usable_start_s=.08, usable_end_s=.03)
+        self.write_catalog(estimation_contract_version=4)
+        with self.assertRaisesRegex(ValueError, 'Invalid usable WAV interval'):
+            self.build()
+        del self.observation['usable_start_s']
+        self.write_catalog(estimation_contract_version=4)
+        with self.assertRaisesRegex(ValueError, 'interval metadata'):
+            self.build()
+
 
 if __name__ == '__main__':
     unittest.main()

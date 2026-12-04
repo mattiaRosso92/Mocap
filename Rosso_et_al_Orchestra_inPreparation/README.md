@@ -275,27 +275,45 @@ private study outputs.
 The method calls untracked `mirtempo` with spectral flux and autocorrelation.
 Its documented `Min`/`Max` options constrain the search **before peak
 selection**, using `TempoBPM * [1-tolerance, 1+tolerance]` for both the
-whole WAV and every window. No post-hoc half/double correction is applied.
+usable WAV interval and every window. No post-hoc half/double correction is applied.
 At ±15%, the half and double of the annotated rate lie outside the search.
 This does not validate the annotation, establish the intended beat unit,
 or rule out a real tempo outside the interval. Boundary estimates remain
 flagged for review; the range is never silently widened. Stereo audio is averaged and
-antialias-resampled to 11025 Hz for this audio stage only. The study script
-constructs complete eight-second waveform excerpts at one-second hops and
-analyzes each independently, plus the whole WAV. It does not use MIR's
+antialias-resampled to 11025 Hz for this audio stage only.
+
+`CFG.edge_exclusion_seconds = .05` excludes 50 ms at **each WAV edge**
+before selecting MIR inputs, following PK's suggestion about abrupt source
+cuts. The margin rounds upward to the analysis sample grid (552 samples,
+50.068 ms at 11025 Hz). Set it to `0` to reproduce the unguarded analysis.
+The original WAV, musical boundaries and motion data are unchanged; no fade
+is applied. The study script constructs complete eight-second waveform
+excerpts at one-second hops **inside the usable interval**, and analyzes
+each independently, plus that entire usable interval. There is no additional
+edge exclusion within each eight-second window. It does not use MIR's
 `Frame`, `Track`, or inherited `FramePos`. Sample bounds and timestamps come
 directly from the resampled waveform; windows are half-open intervals from
-the WAV start, with no padded or incomplete tail.
+the original WAV start, with no padded or incomplete tail. The first window
+therefore begins at approximately 0.05 s rather than being relabelled 0 s.
+`audio_duration_s`/`audio_rms` still describe the source, and
+`analysis_npnts`/`analysis_duration_s` still describe the complete resampled
+waveform. Separate `usable_*` fields record the retained sample bounds,
+timestamps, sample count, duration and RMS. Empty intervals have zero usable
+samples, missing interval/RMS values and `empty_analysis_interval` status;
+they do not produce a zero BPM or a silence classification. The listening
+packet displays the analysed interval and still plays the complete source.
 
 Up to three candidates and corresponding periodicity peak strengths are
 retained per analysis: `[candidate x window]` for excerpts and a separate
-whole-WAV vector. No candidate is moved to a preferred octave. Whole/window
+whole-interval vector. No candidate is moved to a preferred octave. Whole/window
 disagreement, competing beat levels (including half/double), instability,
 search-boundary estimates, insufficient coverage, silence and short input
 remain explicit review reasons. Peak strengths are screening statistics,
-not confidence probabilities. Clips shorter than eight seconds receive
-whole-WAV candidates only. Three valid windows are required for a descriptive
-representative candidate, so clips shorter than ten seconds fail this screen.
+not confidence probabilities. Usable intervals shorter than eight seconds
+receive whole-interval candidates only, subject to the existing onset/silence
+guards. Duration and silence screening use the usable audio. Three valid
+windows require at least ten usable seconds; a nominal ten-second WAV loses
+one window with the default margin and fails this coverage screen.
 Even a stable, unambiguous candidate is not an accepted musical beat.
 
 Execution defaults **off**; automatic acceptance is explicitly rejected.
@@ -304,13 +322,35 @@ and `beat_hz` as `NaN`, with `eligible_flag=false`. The separate
 `FREQNESS_Orchestra_TempoReview.m` stage records independent beat references
 before normalized core analysis; it never overwrites estimator candidates.
 Source hashes, exact windows, raw candidates, review reasons and settings
-remain available in resumable caches. Estimation contract version 3 adds
-the annotation-file hash, tolerance, explicit section, annotated BPM and actual
-search bounds. Annotation/tolerance changes create a new settings route;
+remain available in resumable caches. Estimation contract version 4 adds
+the edge policy and usable-interval metadata to the version-3 annotation-file
+hash, tolerance, explicit section, annotated BPM and actual search bounds.
+Margin/annotation/tolerance changes create a new settings route;
 section reassignment creates a separate section cache. Earlier outputs are
 preserved. The outer catalog contract remains version 1; review and motion
 stages retain prior provenance and require the same explicit manifest section.
 Section priors do not verify audio/motion alignment or activate playing-status masks.
+
+Edge exclusion omits the original cut points but creates new analysis
+boundaries; it is not guaranteed to improve real-music estimates. The
+2 December temporary comparison covered nine synthetic cases and fifteen
+existing WAVs (shortest/median/longest per piece). All synthetic primary
+estimates remained within 2 BPM of truth. Four of 57 real-audio comparisons
+changed by more than 2 BPM, so candidate competition and manual beat review
+remain essential. Those old-letter WAV comparisons used identical broad
+bounds because their corrected PK section mapping is still unavailable.
+This feature does not rerun or relabel the existing production candidates.
+
+The 4 December implementation passed 38 MATLAB tests covering estimation,
+human-review provenance and beat-normalized motion integration, plus 23 Python
+tests covering the review packet and results explorer. Tests cover the default
+margin, zero-margin MIR equivalence, cache separation, original WAV timestamps,
+edge-only energy, invalid settings and short/empty usable intervals.
+
+The local `concertproject_kiersten_v2/` delivery is now present and gitignored:
+27 full-piece and 331 section audio/movement pairs. Its section identities,
+timing and annotations have not yet been validated or imported into the
+pipeline's manifests. The existing configured data path remains unchanged.
 
 The 30 November annotated-bound implementation passed 27 MATLAB tests
 (estimation, review and normalized-core integration) and seven Python packet
@@ -751,17 +791,17 @@ New score-section mapping and verification of provisional musician labels
 remain deferred. The marker-replacement feature is available, but production
 not-playing exclusions await the required activity mapping.
 
-## November 2026 implementation status
+## Implementation status (updated 4 December 2026)
 
 | Task | Status | Criticality or follow-up |
 | --- | --- | --- |
 | 1 — Sampling rate | Implemented: 25 Hz, user-confirmed | Independent camera metadata and audio/frame alignment remain unresolved. |
 | 2 — Filter comparison | Complete: physical/legacy and continuous/cropped selectors | Each calibration has 27 shared full-piece Hz results and 351 segments per filtering context and frequency reference (Hz or provisional beat). Continuous filtering is the default. One supplied Giant D2/R2 Start segment remains missing. The earlier cropped legacy spectra reproduce the archive exactly. |
-| 3 — Segment tempo | **PK section-tempo ±15% MIR bounds implemented; awaiting new section WAVs/mappings.** The previous provisional normalized explorer remains available. | **The old letter intervals can contain tempo/structural changes and must be superseded.** New manifests need explicit `score_section` IDs; no assignment by index/label. Beat-unit interpretation, bounds adequacy, stability and WAV-to-motion alignment still need verification. The 351 old broad-search candidates remain unaccepted and are not recomputed or relabelled. |
+| 3 — Segment tempo | **PK section-tempo ±15% MIR bounds and configurable 50 ms WAV-edge exclusion implemented; v2 delivery awaiting validation/import.** The previous provisional normalized explorer remains available. | **The old letter intervals can contain tempo/structural changes and must be superseded.** New manifests need explicit `score_section` IDs; no assignment by index/label. Beat-unit interpretation, bounds adequacy, sensitivity to edge exclusion, stability and WAV-to-motion alignment still need verification. The 351 old broad-search candidates remain unaccepted and are not recomputed or relabelled. |
 | 4 — Spatial displays | Complete: both calibrations, segment contexts and frequency references exported | Absolute coordinates and XY norms retain signed cores and record their display denominators; patterns use each observation's empirical leading-component maximum. |
 | 5 — Musician labels | Complete: 2,862 provisional labelled matrices across full pieces and all segment configurations | Uses the named Carmen demo's numeric-ID assignments, retaining Track_ID beside each label. **Peter Keller must double-check by visual inspection**: recording-specific correspondence is unverified and historical violin assignments differ. |
-| 6 — Annotation-based weighting/masking of non-playing musicians | **Playing/Silent complementary section analyses implemented with configurable 20% threshold and explorer selector; production rerun pending.** | PK's current proportions measure bars played. Playing retains ≥20%, Silent retains <20%; excluded markers receive tiny independent noise. Await corrected PK annotations, new section boundaries and reviewed track/score-part mappings. Current production figures remain unmasked. |
-| 3+6 — Section/tempo/weighting integration | Awaiting replacement section data | Use the same explicit PK section ID for new WAV tempo priors, continuous-motion covariance windows and Playing/Silent proportion annotations. Verify recording-specific sample/time correspondence; old letter indices are not a crosswalk. |
+| 6 — Annotation-based weighting/masking of non-playing musicians | **Playing/Silent complementary section analyses implemented with configurable 20% threshold and explorer selector; production rerun pending.** | PK's current proportions measure bars played. Playing retains ≥20%, Silent retains <20%; excluded markers receive tiny independent noise. Await corrected PK annotations, validation of v2 section boundaries and reviewed track/score-part mappings. Current production figures remain unmasked. |
+| 3+6 — Section/tempo/weighting integration | V2 delivery present; validation/import pending | Use the same explicit PK section ID for new WAV tempo priors, continuous-motion covariance windows and Playing/Silent proportion annotations. Verify recording-specific sample/time correspondence; old letter indices are not a crosswalk. |
 
 The November 29 provisional production run completed **1,404 new segment cores**: 351
 segments under both calibrations and both filtering contexts. The explorer

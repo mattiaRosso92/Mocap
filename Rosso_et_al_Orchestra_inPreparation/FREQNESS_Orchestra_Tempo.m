@@ -34,6 +34,7 @@ CFG.enable_automatic_acceptance_flag = false; % True requires a later reviewed a
 % These are audio-analysis settings, not changes to the supplied motion.
 % Mean stereo channels, then antialias-resample to limit MIR memory use.
 CFG.analysis_srate = 11025;
+CFG.edge_exclusion_seconds = .05; % Per WAV edge; 0 restores the full interval.
 CFG.frame_seconds = 8;
 CFG.hop_seconds = 1;
 CFG.bounds_policy = 'score_section'; % 'global' reproduces the broad search.
@@ -73,6 +74,11 @@ validateattributes(CFG.annotation_relative_tolerance,{'numeric'}, ...
 score_prior_flag = strcmp(CFG.bounds_policy,'score_section');
 validateattributes(CFG.analysis_srate,{'numeric'}, ...
     {'scalar','integer','positive'});
+validateattributes(CFG.edge_exclusion_seconds,{'numeric'}, ...
+    {'scalar','real','finite','nonnegative'},mfilename,'edge_exclusion_seconds');
+edge_exclusion_samples = ceil(CFG.edge_exclusion_seconds*CFG.analysis_srate);
+validateattributes(edge_exclusion_samples,{'numeric'}, ...
+    {'scalar','finite','integer','nonnegative','<=',flintmax});
 validateattributes(CFG.frame_seconds,{'numeric'}, ...
     {'scalar','real','finite','positive'});
 validateattributes(CFG.hop_seconds,{'numeric'}, ...
@@ -172,8 +178,9 @@ end
 % Priors affect estimation and therefore the cache; selection/path changes do not.
 tempo_settings = rmfield(CFG,{'data_path','annotations_file','mir_path', ...
     'output_path','pieces','recordings','segment_labels','run_flag','overwrite_flag'});
-tempo_settings.contract_version = 3;
+tempo_settings.contract_version = 4;
 tempo_settings.window_policy = "complete_waveform_windows_no_padding_or_tracking";
+tempo_settings.edge_policy = "exclude_resampled_WAV_edges_keep_original_time_reference";
 tempo_settings.mirtempo_sha256 = mirtempo_sha256;
 tempo_settings.script_sha256 = script_sha256;
 score_prior_policy = "piece_context_only_not_applied_to_old_segments";
@@ -194,7 +201,13 @@ empty_tempo = struct('piece',"",'recording',"",'segment_index',NaN, ...
     'manifest_start_s',NaN,'manifest_end_s',NaN, ...
     'source_audio_srate',NaN,'audio_duration_s',NaN,'audio_channels',NaN, ...
     'analysis_srate',CFG.analysis_srate,'analysis_npnts',0, ...
-    'analysis_duration_s',NaN,'window_samples',round(CFG.frame_seconds*CFG.analysis_srate), ...
+    'analysis_duration_s',NaN, ...
+    'edge_exclusion_seconds',CFG.edge_exclusion_seconds, ...
+    'edge_exclusion_samples',edge_exclusion_samples, ...
+    'usable_start_sample',NaN,'usable_end_sample_exclusive',NaN, ...
+    'usable_start_s',NaN,'usable_end_s',NaN, ...
+    'usable_npnts',0,'usable_duration_s',NaN,'usable_rms',NaN, ...
+    'window_samples',round(CFG.frame_seconds*CFG.analysis_srate), ...
     'hop_samples',round(CFG.hop_seconds*CFG.analysis_srate), ...
     'score_prior_bpm_range',[NaN NaN], ...
     'score_prior_policy',score_prior_policy,'score_section',NaN, ...
@@ -303,7 +316,7 @@ for manifesti = 1:numel(manifest_paths)
 end
 
 
-%% BLOCK 2 - WHOLE-WAV AND EXPLICIT-WINDOW CANDIDATES, REVIEW, AND CACHE
+%% BLOCK 2 - USABLE-WAV AND EXPLICIT-WINDOW CANDIDATES, REVIEW, AND CACHE
 
 if CFG.run_flag
     if ~isfolder(tempo_results_path), mkdir(tempo_results_path); end
@@ -373,29 +386,50 @@ if CFG.run_flag
         audio_mono = mean(audio_data,2); % samples x 1; explicit stereo mean.
         clear audio_data
         this_tempo.audio_rms = sqrt(mean(audio_mono.^2,1));
-        reasons = strings(0,1);
-        if this_tempo.audio_duration_s < CFG.frame_seconds
-            reasons(end+1,1) = "short_clip_whole_estimate_only";
-        end
-        if this_tempo.audio_duration_s < CFG.min_audio_seconds
-            reasons(end+1,1) = "too_short_for_reliable_tempo";
-        end
-        if this_tempo.audio_rms < CFG.min_rms
-            reasons(end+1,1) = "near_silent_audio";
-        end
         if audio_srate ~= CFG.analysis_srate
             audio_mono = resample(audio_mono,CFG.analysis_srate,audio_srate);
         end
+        % Preserve full-waveform metadata and the original WAV time origin.
+        % Exclude edges only when selecting MIR inputs; no fade or file edit.
         this_tempo.analysis_npnts = numel(audio_mono);
         this_tempo.analysis_duration_s = numel(audio_mono)/CFG.analysis_srate;
+        this_tempo.usable_npnts = max(0,numel(audio_mono)-2*edge_exclusion_samples);
+        this_tempo.usable_duration_s = this_tempo.usable_npnts/CFG.analysis_srate;
+        idx_usable = zeros(1,0);
+        if this_tempo.usable_npnts > 0
+            this_tempo.usable_start_sample = 1+edge_exclusion_samples;
+            this_tempo.usable_end_sample_exclusive = numel(audio_mono)+1-edge_exclusion_samples;
+            this_tempo.usable_start_s = (this_tempo.usable_start_sample-1)/CFG.analysis_srate;
+            this_tempo.usable_end_s = (this_tempo.usable_end_sample_exclusive-1)/CFG.analysis_srate;
+            idx_usable = this_tempo.usable_start_sample:this_tempo.usable_end_sample_exclusive-1;
+            this_tempo.usable_rms = sqrt(mean(audio_mono(idx_usable).^2,1));
+        end
+        reasons = strings(0,1);
+        % Account for resampling's final fractional sample. With zero margin,
+        % retain the original duration/RMS screening used by earlier runs.
+        screening_duration_s = min(this_tempo.audio_duration_s,this_tempo.usable_duration_s);
+        screening_rms = this_tempo.usable_rms;
+        if edge_exclusion_samples == 0, screening_rms = this_tempo.audio_rms; end
+        if screening_duration_s < CFG.frame_seconds
+            reasons(end+1,1) = "short_clip_whole_estimate_only";
+        end
+        if screening_duration_s < CFG.min_audio_seconds
+            reasons(end+1,1) = "too_short_for_reliable_tempo";
+        end
+        if this_tempo.usable_npnts == 0
+            reasons(end+1,1) = "no_audio_after_edge_exclusion";
+        elseif screening_rms < CFG.min_rms
+            reasons(end+1,1) = "near_silent_audio";
+        end
         nwindow = this_tempo.window_samples;
         nhop = this_tempo.hop_samples;
         assert(nwindow >= 1 && nhop >= 1,'OrchestraTempo:InvalidWindowSamples', ...
             'Window and hop must each span at least one analysis sample.');
         % One-based sample indices; ends are exclusive. Only complete windows
-        % are analyzed, with no padded/short tail and no frames for short WAVs.
-        if this_tempo.audio_duration_s >= CFG.frame_seconds && numel(audio_mono) >= nwindow
-            this_tempo.window_start_sample = 1:nhop:(numel(audio_mono)-nwindow+1);
+        % lie inside the usable WAV interval. No padding or per-window trim.
+        if screening_duration_s >= CFG.frame_seconds && this_tempo.usable_npnts >= nwindow
+            this_tempo.window_start_sample = this_tempo.usable_start_sample:nhop: ...
+                (this_tempo.usable_end_sample_exclusive-nwindow);
         end
         this_tempo.window_end_sample_exclusive = this_tempo.window_start_sample+nwindow;
         this_tempo.window_start_s = (this_tempo.window_start_sample-1)/CFG.analysis_srate;
@@ -408,11 +442,11 @@ if CFG.run_flag
         this_tempo.window_status = repmat("not_run",1,this_tempo.nframes);
         analysis_messages = strings(this_tempo.nframes+1,1);
 
-        % Analysis 1 is the entire WAV; subsequent analyses are exact waveform
-        % excerpts. MIR's inherited FramePos is intentionally never consumed.
+        % Analysis 1 spans the usable WAV interval; subsequent analyses are
+        % exact waveform excerpts. MIR's inherited FramePos is not consumed.
         for analysisi = 1:this_tempo.nframes+1
             if analysisi == 1
-                this_audio = audio_mono;
+                this_audio = audio_mono(idx_usable);
             else
                 framei = analysisi-1;
                 idx_samples = this_tempo.window_start_sample(framei): ...
@@ -423,7 +457,9 @@ if CFG.run_flag
             this_status = "estimated";
             this_bpm = zeros(0,1);
             this_strength = zeros(0,1);
-            if sqrt(mean(this_audio.^2,1)) < CFG.min_rms
+            if isempty(this_audio)
+                this_status = "empty_analysis_interval";
+            elseif sqrt(mean(this_audio.^2,1)) < CFG.min_rms
                 this_status = "near_silent_audio";
             elseif numel(this_audio) < ceil(.1*CFG.analysis_srate)
                 % Spectral flux needs successive 50-ms windows. This guard
@@ -601,7 +637,7 @@ if CFG.run_flag
         'annotations_file',string(CFG.annotations_file),'annotations_sha256',annotations_sha256, ...
         'audio_motion_alignment_status',"unresolved_independent_of_audio_tempo", ...
         'acceptance_policy',"manual_beat_level_review_required_no_automatic_acceptance", ...
-        'estimation_contract_version',3, ...
+        'estimation_contract_version',tempo_settings.contract_version, ...
         'complete_flag',~any([TEMPO.status] == "not_selected"), ...
         'settings_signature',string(tempo_signature),'settings',tempo_settings, ...
         'mir_repository',"https://github.com/olivierlar/mirtoolbox", ...
