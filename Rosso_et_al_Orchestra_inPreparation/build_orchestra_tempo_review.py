@@ -206,6 +206,27 @@ def build(results_file, output, study, plots_dir=None):
                 raise ValueError(f'Expected original candidate plot: {plot_file}')
             plot_html = f'<img src="{esc(local_url(plot_file, output))}" alt="Unaccepted tempo candidates for clip {pilot_id}" loading="lazy">'
         screen = 'passed screening only' if observation.get('screening_pass_flag') else 'did not pass screening'
+        interval_html = ''
+        whole_heading = 'Whole-clip candidates'
+        if 'edge_exclusion_seconds' in observation or data.get('estimation_contract_version', 0) >= 4:
+            fields = ('edge_exclusion_seconds', 'usable_duration_s', 'usable_start_s', 'usable_end_s')
+            if not all(field in observation for field in fields):
+                raise ValueError('Edge-excluded candidates need the usable WAV interval metadata.')
+            margin, duration, start, end = (observation[field] for field in fields)
+            if any(isinstance(value, bool) or not isinstance(value, (int, float)) or
+                   not math.isfinite(value) or value < 0 for value in (margin, duration)):
+                raise ValueError('Edge exclusion and usable duration must be finite and nonnegative.')
+            if duration > 0:
+                if any(isinstance(value, bool) or not isinstance(value, (int, float)) or
+                       not math.isfinite(value) for value in (start, end)) or not 0 <= start < end or not math.isclose(end-start, duration, abs_tol=1e-8):
+                    raise ValueError('Invalid usable WAV interval for edge-excluded candidates.')
+                interval_text = f'{number(start, 6)}–{number(end, 6)} s ({number(duration, 6)} s usable)'
+            else:
+                interval_text = 'empty; no audio remains for MIR estimation'
+            interval_html = (f'<p>Requested edge exclusion: {number(margin*1000)} ms per end. '
+                             f'Analysed interval: {interval_text}. Times refer to the original WAV; '
+                             'the player retains the complete source audio.</p>')
+            whole_heading = 'Whole analysed interval candidates'
         reference_row = {field: '' for field in REFERENCE_FIELDS}
         reference_row.update({
             'pilot_id': pilot_id, 'piece': observation['piece'], 'recording': observation['recording'],
@@ -224,10 +245,11 @@ def build(results_file, output, study, plots_dir=None):
 <p class="review-prompt">Listen first. Record a beat reference near the beginning, middle and end, or note that there is no clear beat. Then compare with the candidates below.</p>
 <details class="machine"><summary>Reveal machine candidates after recording your independent reference</summary>
 <p class="status">Candidate-only · no accepted beat · {esc(screen)}. Screening is not human validation.</p>
+{interval_html}
 {plot_html}
 <h3>Review reasons</h3><ul>{reason_list}</ul>
 <p>Selection context: {esc(selected.get('pilot_selection_reason', 'not supplied'))}.</p>
-<h3>Whole-clip candidates</h3>{whole_table(observation)}
+<h3>{whole_heading}</h3>{whole_table(observation)}
 <p class="muted">MIR strength is the reported candidate score, not a probability. Rank does not establish the musical beat level.</p>
 <details><summary>Exact candidate values in each audio window</summary>{window_table(observation)}</details>
 </details></article>''')

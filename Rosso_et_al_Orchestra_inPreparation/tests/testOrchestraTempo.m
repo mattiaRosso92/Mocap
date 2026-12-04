@@ -20,14 +20,26 @@ for rowi = 1:3
     row = state.TEMPO(rowi);
     truth_bpm = [80 120 180];
     verifyEqual(testCase,row.bounds_bpm,[40 300]);
-    verifyEqual(testCase,row.nframes,25); % 32 s, complete 8-s windows, 1-s hop.
-    verifyEqual(testCase,row.window_start_s,0:24);
-    verifyEqual(testCase,row.window_end_s,8:32);
-    verifyEqual(testCase,row.frame_times_s,4:28);
-    verifyEqual(testCase,row.window_start_sample,1+(0:24)*11025);
-    verifyEqual(testCase,row.window_end_sample_exclusive,1+(8:32)*11025);
-    verifySize(testCase,row.candidate_bpm,[3 25]);
-    verifySize(testCase,row.candidate_strength,[3 25]);
+    guard = ceil(.05*11025);
+    verifyEqual(testCase,row.edge_exclusion_seconds,.05);
+    verifyEqual(testCase,row.edge_exclusion_samples,guard);
+    verifyEqual(testCase,row.audio_duration_s,32);
+    verifyEqual(testCase,row.analysis_npnts,32*11025);
+    verifyEqual(testCase,row.analysis_duration_s,32);
+    verifyEqual(testCase,row.usable_npnts,32*11025-2*guard);
+    verifyEqual(testCase,row.usable_start_sample,1+guard);
+    verifyEqual(testCase,row.usable_end_sample_exclusive,1+32*11025-guard);
+    verifyEqual(testCase,row.usable_duration_s,32-2*guard/11025,'AbsTol',1e-12);
+    verifyEqual(testCase,row.nframes,24); % Complete windows inside the guarded interval.
+    verifyEqual(testCase,row.window_start_s,guard/11025+(0:23),'AbsTol',1e-12);
+    verifyEqual(testCase,row.window_end_s,guard/11025+(8:31),'AbsTol',1e-12);
+    verifyEqual(testCase,row.frame_times_s,guard/11025+(4:27),'AbsTol',1e-12);
+    verifyEqual(testCase,row.window_start_sample,1+guard+(0:23)*11025);
+    verifyEqual(testCase,row.window_end_sample_exclusive,1+guard+(8:31)*11025);
+    verifyGreaterThanOrEqual(testCase,row.window_start_s,row.usable_start_s);
+    verifyLessThanOrEqual(testCase,row.window_end_s,row.usable_end_s);
+    verifySize(testCase,row.candidate_bpm,[3 24]);
+    verifySize(testCase,row.candidate_strength,[3 24]);
     verifyEqual(testCase,row.frame_bpm,row.candidate_bpm(1,:));
     verifyEqual(testCase,row.whole_primary_bpm,row.whole_candidate_bpm(1));
     % Keep the original 2-BPM accuracy limit, including the 120-BPM case.
@@ -51,8 +63,8 @@ for rowi = 1:3
 end
 catalog = jsondecode(fileread(state.catalog_file));
 verifyEqual(testCase,catalog.contract_version,1); % Motion consumer's unchanged outer contract.
-verifyEqual(testCase,catalog.estimation_contract_version,3);
-verifyEqual(testCase,catalog.settings.contract_version,3);
+verifyEqual(testCase,catalog.estimation_contract_version,4);
+verifyEqual(testCase,catalog.settings.contract_version,4);
 verifyFalse(testCase,catalog.score_section_mapping_applied);
 verifyEqual(testCase,state.TEMPO(2).score_prior_bpm_range,[100 152]);
 verifyEqual(testCase,string(catalog.acceptance_policy), ...
@@ -112,9 +124,10 @@ verifyEqual(testCase,tail.source_audio_srate,48000);
 verifyEqual(testCase,tail.analysis_srate,11025);
 verifyEqual(testCase,tail.audio_duration_s,10.25);
 verifyEqual(testCase,tail.nframes,3);
-verifyEqual(testCase,tail.window_start_s,[0 1 2]);
-verifyEqual(testCase,tail.window_end_s,[8 9 10]);
-verifyEqual(testCase,tail.frame_times_s,[4 5 6]);
+guard_s = ceil(.05*11025)/11025;
+verifyEqual(testCase,tail.window_start_s,guard_s+[0 1 2],'AbsTol',1e-12);
+verifyEqual(testCase,tail.window_end_s,guard_s+[8 9 10],'AbsTol',1e-12);
+verifyEqual(testCase,tail.frame_times_s,guard_s+[4 5 6],'AbsTol',1e-12);
 verifyFalse(testCase,any([state.TEMPO.eligible_flag]));
 verifyTrue(testCase,all(isnan([state.TEMPO.beat_hz])));
 end
@@ -177,6 +190,115 @@ verifyError(testCase,@() execute_tempo(testCase,overrides),'OrchestraTempo:Manua
 overrides.enable_automatic_acceptance_flag = false;
 overrides.unknown_setting = true;
 verifyError(testCase,@() execute_tempo(testCase,overrides),'OrchestraTempo:UnknownSetting');
+end
+
+function testZeroMarginMatchesUncroppedMIRAndSeparatesCaches(testCase)
+fixture = make_tempo_fixture();
+cleanup = onCleanup(@() rmdir(fixture.root,'s'));
+overrides = fixture_overrides(fixture);
+overrides.segment_labels = "tail"; % 48 kHz source exercises resampling.
+guarded = execute_tempo(testCase,overrides);
+overrides.edge_exclusion_seconds = 0;
+unguarded = execute_tempo(testCase,overrides);
+row = unguarded.TEMPO(9);
+verifyEqual(testCase,row.usable_start_s,0);
+verifyEqual(testCase,row.usable_end_s,row.analysis_duration_s);
+verifyEqual(testCase,row.usable_npnts,row.analysis_npnts);
+verifyEqual(testCase,row.window_start_s,[0 1 2]);
+verifyEqual(testCase,row.window_end_s,[8 9 10]);
+verifyNotEqual(testCase,row.settings_signature,guarded.TEMPO(9).settings_signature);
+verifyNotEqual(testCase,row.cache_file,guarded.TEMPO(9).cache_file);
+verifyEqual(testCase,row.audio_sha256,guarded.TEMPO(9).audio_sha256);
+verifyTrue(testCase,isfile(row.cache_file) && isfile(guarded.TEMPO(9).cache_file));
+cached = execute_tempo(testCase,overrides);
+verifyEqual(testCase,cached.TEMPO(9).whole_candidate_bpm,row.whole_candidate_bpm);
+original_path = path;
+path_cleanup = onCleanup(@() path(original_path));
+addpath(fullfile(testCase.TestData.study_path,'FREQNESS_Output','_Dependencies', ...
+    'mirtoolbox-71d6265151ec4f6bd24773e1412193c4ab9ef972','MIRToolbox'));
+[audio,srate] = audioread(row.audio_file);
+audio = resample(mean(audio,2),11025,srate);
+for analysisi = 1:row.nframes+1
+    this_audio = audio;
+    expected_bpm = row.whole_candidate_bpm;
+    if analysisi > 1
+        this_audio = audio(row.window_start_sample(analysisi-1): ...
+            row.window_end_sample_exclusive(analysisi-1)-1);
+        expected_bpm = row.candidate_bpm(:,analysisi-1);
+    end
+    audio_object = miraudio(this_audio,11025);
+    evalc(['direct = mirtempo(audio_object,''SpectralFlux'',''Autocor'',' ...
+        '''Min'',40,''Max'',300,''Total'',3,''Enhanced'',0,''Resonance'',0,''Contrast'',.1);']);
+    direct_bpm = mirgetdata(direct);
+    verifyEqual(testCase,expected_bpm(1:numel(direct_bpm)),direct_bpm(:),'AbsTol',1e-10);
+end
+end
+
+function testExcludedEdgeEnergyDoesNotCreateSilentIntervalCandidates(testCase)
+fixture = make_tempo_fixture();
+cleanup = onCleanup(@() rmdir(fixture.root,'s'));
+audio = zeros(6*11025,1);
+audio(1:100) = .8;
+audio(end-99:end) = -.8;
+audiowrite(fullfile(fixture.recording_folder,'04_short.wav'),audio,11025);
+overrides = fixture_overrides(fixture);
+overrides.segment_labels = "short";
+state = execute_tempo(testCase,overrides);
+row = state.TEMPO(4);
+verifyGreaterThan(testCase,row.audio_rms,1e-5);
+verifyEqual(testCase,row.usable_rms,0);
+verifyEqual(testCase,row.whole_analysis_status,"near_silent_audio");
+verifyTrue(testCase,ismember("near_silent_audio",row.review_reasons));
+verifyTrue(testCase,all(isnan(row.whole_candidate_bpm)));
+verifyFalse(testCase,row.eligible_flag);
+end
+
+function testDurationScreeningUsesUsableIntervalAndEmptyIsNotSilence(testCase)
+fixture = make_tempo_fixture();
+cleanup = onCleanup(@() rmdir(fixture.root,'s'));
+files = ["04_short.wav" "05_silent.wav" "09_tail.wav"];
+durations = [4.05 8.05 .09];
+for filei = 1:numel(files)
+    audio = pulse_train(120,durations(filei),11025,1);
+    audiowrite(fullfile(fixture.recording_folder,files(filei)),audio,11025);
+end
+overrides = fixture_overrides(fixture);
+overrides.segment_labels = ["short" "silent" "tail"];
+state = execute_tempo(testCase,overrides);
+short = state.TEMPO(4);
+verifyGreaterThan(testCase,short.audio_duration_s,4);
+verifyLessThan(testCase,short.usable_duration_s,4);
+verifyTrue(testCase,ismember("too_short_for_reliable_tempo",short.review_reasons));
+lost_window = state.TEMPO(5);
+verifyGreaterThan(testCase,lost_window.audio_duration_s,8);
+verifyLessThan(testCase,lost_window.usable_duration_s,8);
+verifyEqual(testCase,lost_window.nframes,0);
+verifyEmpty(testCase,lost_window.window_start_s);
+empty = state.TEMPO(9);
+verifyEqual(testCase,empty.usable_npnts,0);
+verifyEqual(testCase,empty.usable_duration_s,0);
+verifyTrue(testCase,isnan(empty.usable_start_s) && isnan(empty.usable_end_s));
+verifyTrue(testCase,isnan(empty.usable_rms));
+verifyEqual(testCase,empty.whole_analysis_status,"empty_analysis_interval");
+verifyTrue(testCase,ismember("no_audio_after_edge_exclusion",empty.review_reasons));
+verifyFalse(testCase,ismember("near_silent_audio",empty.review_reasons));
+verifyTrue(testCase,all(isnan(empty.whole_candidate_bpm)));
+verifyFalse(testCase,any([state.TEMPO.eligible_flag]));
+end
+
+function testInvalidEdgeExclusionIsRejected(testCase)
+fixture = make_tempo_fixture();
+cleanup = onCleanup(@() rmdir(fixture.root,'s'));
+overrides = fixture_overrides(fixture);
+for invalid = {-.01,NaN,Inf,[.05 .1],1i}
+    overrides.edge_exclusion_seconds = invalid{1};
+    try
+        execute_tempo(testCase,overrides);
+        verifyFail(testCase,'Invalid edge exclusion was accepted.');
+    catch exception
+        verifyTrue(testCase,contains(exception.message,'edge_exclusion_seconds'));
+    end
+end
 end
 
 function testSectionPriorsConstrainActualMIRWithoutCopyingAnnotation(testCase)
