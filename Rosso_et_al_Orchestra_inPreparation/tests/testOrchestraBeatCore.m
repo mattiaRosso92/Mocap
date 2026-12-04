@@ -287,6 +287,27 @@ catalog.observations(1).score_section = 8;
 write_catalog(fixture.tempo_file,catalog);
 verifyError(testCase,@() execute_core(testCase,fixture,'beat','physical',true), ...
     'Orchestra:TempoManifestMismatch');
+catalog.observations(1).score_section = 9;
+for rowi = 1:numel(catalog.observations)
+    catalog.observations(rowi).status = 'needs_review';
+    catalog.observations(rowi).eligible_flag = false;
+    catalog.observations(rowi).manual_review_required_flag = true;
+    catalog.observations(rowi).tempo_bpm = NaN;
+    catalog.observations(rowi).beat_hz = NaN;
+    catalog.observations(rowi).whole_analysis_status = 'estimated';
+    catalog.observations(rowi).method = 'mirtempo_spectralflux_autocor_explicit_windows_untracked';
+    catalog.observations(rowi).review_reasons = 'manual_beat_level_review_required';
+end
+[catalog.observations.whole_primary_bpm] = deal(101.2,102,138,139);
+write_catalog(fixture.tempo_file,catalog);
+original_hash = sha256_file(fixture.tempo_file);
+state = execute_core(testCase,fixture,'beat','physical',true,false,'provisional_whole_wav');
+verifyEqual(testCase,state.SEG.Status([1 2 3 5]),["tempo_review";"saved";"saved";"tempo_review"]);
+verifyTrue(testCase,all(contains(state.SEG.TempoReviewReason([1 5]),"outside annotated search bounds")));
+saved = load(state.SEG.CoreFile(2));
+verifyEqual(testCase,saved.analysis_info.tempo_provenance.tempo_bounds_policy, ...
+    "require_candidate_within_annotated_bounds");
+verifyEqual(testCase,sha256_file(fixture.tempo_file),original_hash);
 end
 
 function state = execute_core(testCase,fixture,reference,calibration,run_segments,run_full,tempo_policy)
@@ -298,9 +319,9 @@ finish = strfind(code,'%% BLOCK 3 -');
 code = code(start(1):finish(1)-1);
 code = strrep(code,'script_file = mfilename(''fullpath'');', ...
     sprintf('script_file = ''%s'';',testCase.TestData.pipeline_file));
-code = strrep(code,'CFG.common.data_path = fullfile(path_study,''concertproject_kiersten'',''data'');', ...
+code = strrep(code,'CFG.common.data_path = fullfile(path_study,''concertproject_kiersten_v2'',''data'');', ...
     sprintf('CFG.common.data_path = ''%s'';',fixture.data_path));
-code = strrep(code,'CFG.common.output_path = fullfile(path_study,''FREQNESS_Output'');', ...
+code = strrep(code,'CFG.common.output_path = fullfile(path_study,''FREQNESS_Output'',''V2'');', ...
     sprintf('CFG.common.output_path = ''%s'';',fixture.output_path));
 code = strrep(code,'CFG.common.tempo_file = '''';', ...
     sprintf('CFG.common.tempo_file = ''%s'';',fixture.tempo_file));

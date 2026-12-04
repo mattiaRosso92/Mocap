@@ -21,9 +21,11 @@ stages run independently after Block 0. Block 3 needs only saved outputs,
 not the source CSVs. Rerun Block 0 after editing scientific settings so that
 output routes reflect the new configuration.
 
-The default input root is `concertproject_kiersten/data` alongside the script.
-If the handover is renamed `_Kiersten`, update `CFG.common.data_path`. Both
-handover names and the generated `FREQNESS_Output` directory are gitignored.
+The default input root is `concertproject_kiersten_v2/data` alongside the script,
+with outputs under `FREQNESS_Output/V2`. The data and output directories are
+gitignored. The superseded `concertproject_kiersten` delivery was deleted on
+4 December with user authorization; its manifests and deletion inventory remain
+in v2's `documentation/legacy_delivery_before_deletion`.
 
 ## Corrected v2 delivery (4 December 2026)
 
@@ -51,7 +53,9 @@ frames and 73.024 s of audio (77.233 s even at 30 Hz). These observations
 require confirmation of the effective trajectory rate and recording-specific
 alignment; **25 Hz is retained, and no new time warp is inferred**. Confirm
 that the existing activity tables apply to these delivered sections and
-review the track-to-score-part mapping before Playing/Silent runs.
+review the track-to-score-part mapping before interpreting Playing/Silent runs.
+The user explicitly authorized exploratory reruns at the unchanged 25 Hz and
+with the provisional assignments described below; this does not verify timing.
 
 `prepare_orchestra_v2.py` validates finite XY data, frame continuity, track
 order, non-overlapping exact full-motion slices, section IDs and WAV headers.
@@ -60,6 +64,8 @@ to the supplied files, without duplicating or changing waveforms/trajectories:
 
 ```bash
 python3 prepare_orchestra_v2.py  # Requires numpy and pandas.
+# Explicitly authorized exploratory assignment policy:
+python3 prepare_orchestra_v2.py --provisional-activity
 ```
 
 The generated `data` contains full-motion links, section CSV/WAV links and
@@ -80,24 +86,40 @@ path_v2 = fullfile(pwd,'concertproject_kiersten_v2');
 orchestra_tempo_overrides = struct;
 orchestra_tempo_overrides.data_path = fullfile(path_v2,'data','segment-piece-data-fixed-despiked');
 orchestra_tempo_overrides.annotations_file = fullfile(path_v2,'annotations','tidy_subgroups.csv');
-orchestra_tempo_overrides.output_path = fullfile(pwd,'FREQNESS_Output','V2','04_Tempo');
+orchestra_tempo_overrides.output_path = fullfile(pwd,'FREQNESS_Output','V2','04_Tempo_ScoreSections');
 orchestra_tempo_overrides.run_flag = false;
 FREQNESS_Orchestra_Tempo
 ```
 
-After resolving timing, point Main's Block 0 `CFG.common.data_path` at
-`path_v2/data` and use a separate `FREQNESS_Output/V2` output root. Source
-paths/defaults remain on the historical delivery until that decision. Audio
-candidate estimation can be run independently by enabling its `run_flag`;
-candidate estimation does not approve the musical beat or motion alignment.
+Main and Tempo now default to the v2 inputs and a separate `FREQNESS_Output/V2`
+output root. Audio candidate estimation can run independently by enabling its
+`run_flag`; it does not approve the musical beat or motion alignment. The v2
+explorer receives explicit provenance through `build_orchestra_report.py
+--run-context`, including the unresolved clock and provisional assignment policy.
+
+For the authorized compact rerun, set `CFG.common.save_timeseries_flag=false`.
+The estimator runs unchanged, including its projected time series. Only after
+estimation and validation does saving replace `GED.ts` with an empty array;
+all other numerical fields remain unchanged, and storage provenance is retained.
+This setting has a distinct cache signature. The compatibility default is `true`.
+Future projected-time-series analyses require recomputation for compact cores.
+
+With separate authorization, 3,240 superseded v1 cores (37.97 GiB of logical
+file sizes) were deleted after all their non-GED metadata were saved, reloaded
+and checked. Figures were preserved. The archive and deletion inventory are in
+`FREQNESS_Output/_Archive_2026-12-04_v1_core_provenance`; the removal log and
+reproducible v2 run snapshots are in
+`FREQNESS_Output/_Run_2026-12-04_v2_provisional`. Logical file sizes do not
+guarantee immediate free-space recovery on APFS.
 
 Validation for this integration passed **32 MATLAB tests and 29 Python tests**.
 MATLAB matched all 332 manifest section IDs to PK priors, with only the ten
 Rossini Concert-2 rows receiving the wider bounds. A reduced two-WAV S03
 smoke run (8 s windows, 8 s hop) returned whole-interval candidates near
 185.12 and 149.87 BPM for Concert 1 and 2, respectively. Both remain
-unaccepted; this verifies execution, not musical beat accuracy. No full v2
-motion or tempo production run has been performed.
+unaccepted; this verifies execution, not musical beat accuracy. The authorized
+4 December production rerun uses the unchanged 8 s windows and 1 s hop;
+its current completion and review status are recorded in the progress table.
 
 ## Scientific settings and data contract
 
@@ -556,6 +578,12 @@ levels. A row must have an estimated, finite positive whole-WAV candidate,
 Missing or unusable candidates remain excluded. Both calibration choices
 and both segment filtering contexts are supported.
 
+For catalogs mapped to score sections, the provisional whole-WAV candidate
+must also fall within its annotated search bounds (including the endpoints).
+MIR's peak interpolation can return a value just outside those bounds. Such
+a candidate stays unchanged in the review catalog and is withheld from
+normalization; it is never clamped. This policy has its own cache signature.
+
 These are genuinely new beat-relative core estimates. Separate settings
 signatures and output routes include the provisional policy. Cores retain
 the unchanged candidate row, selection rule, selected BPM, catalog/WAV
@@ -709,13 +737,15 @@ Block 2 exposes these settings:
 ```matlab
 CFG.block2.exclude_inactive_flag = true;
 CFG.block2.activity_file = fullfile(path_study,'reviewed_activity_catalog.json');
+CFG.block2.activity_policy = 'reviewed'; % Or explicit 'provisional_subgroup'.
 CFG.block2.playing_threshold = .20; % Initial choice; vary for sensitivity analyses.
 CFG.block2.orchestra_modes = ["playing" "silent"];
 CFG.block2.bad_marker_noise_ratio = 1e-6;
 CFG.block2.bad_marker_seed = 0;
 ```
 
-The default exclusion flag remains false while corrected inputs are pending.
+The default exclusion flag remains false. Enable it explicitly for thresholded
+Playing/Silent estimates; measured-orchestra results remain a separate condition.
 When enabled, Blocks 2 and 3 run both modes in separate directories; full-piece
 estimation and visualization are shared and run once. Either mode can also be
 selected alone. The threshold is a fraction in `[0,1]`, not a 0–100 percentage.
@@ -723,8 +753,19 @@ selected alone. The threshold is a fraction in `[0,1]`, not a 0–100 percentage
 PK's report defines `Prop` as **bars played divided by bars in that section**:
 0 means no playing and 1 means playing in every bar. Subgroup proportions are
 means across score instruments, not measurements of each musician's elapsed
-playing time. The pipeline uses a reviewed per-track mapping of these fractions;
-it does not infer a player's score part from the provisional display labels.
+playing time. By default, the pipeline requires a reviewed per-track mapping.
+The user authorized an additional explicit `activity_policy='provisional_subgroup'`
+for exploratory v2 runs. `prepare_orchestra_v2.py --provisional-activity` writes
+`annotations/provisional_activity_catalog.json` with these assumptions:
+Violin A/B map to Violin 1/2; ambiguous individual parts use the instrument
+subgroup mean; the conductor is active; a group absent from the entire piece's
+score table is assigned zero. A missing section entry for an otherwise present
+group is an error. Ordered track IDs, label/table hashes and every assignment
+reason are retained. The catalog and outputs stay `provisional`, not `reviewed`;
+PK must check both identities and subgroup assignments. At the 20% threshold,
+331 supplied sections have a nonempty Playing population and 269 have a nonempty
+Silent population; 62 have no below-threshold musicians. The missing Giant S01
+remains unavailable in both modes.
 
 - **Playing orchestra:** retain measured trajectories where `Prop >= threshold`;
   assign tracks with `Prop < threshold` to `bad_markers`.
@@ -744,7 +785,9 @@ The new catalog has `contract_version=2`,
 - `manifest_sha256`: hash of the unchanged movement manifest.
 - `score_section`: positive PK section ID matching the manifest's explicit
   `score_section` column; no inference from letter labels or row numbers.
-- `status`: `reviewed` permits estimation; other statuses await review.
+- `status`: `reviewed` permits estimation by default. `provisional` requires
+  the explicit provisional policy in both catalog and pipeline; other statuses
+  await review. Status is preserved in saved cores and figure metadata.
 - `track_ids`: complete ordered numeric trajectory IDs.
 - `playing_proportion`: one fraction in `[0,1]` per ID; `null`/NaN is unknown.
 - `proportion_basis`: `bars_played`, as defined in PK's present documentation.
@@ -753,7 +796,8 @@ The new catalog has `contract_version=2`,
 Missing/unreviewed mappings yield `activity_review`; malformed fractions, stale
 manifests, wrong score sections and mismatched track lists are errors. Never
 classify the conductor as silent simply because the instrumental table omits
-that role. Its treatment still requires an explicit reviewed decision.
+that role. The explicit exploratory policy treats it as active and records this
+assumption; reviewed production still needs its confirmed treatment.
 
 Historical contract-1 `playing_status` catalogs remain supported by explicitly
 setting `orchestra_modes="inactive_only"`: only `inactive` is replaced and
@@ -789,9 +833,10 @@ agreement under both calibrations and filtering contexts, changed-threshold
 cache separation, unknown annotations, empty retained populations, figure
 metadata, legacy catalogs, and provisional beat normalization. No toolbox source
 changed. The updated measured-data explorer retains all 9,118 previous figures
-across eight configurations; thresholded production results remain pending.
+across eight configurations. This is the historical v1 validation; the v2
+rerun and provisional activity outputs are tracked below.
 
-**Production activity assignment is pending.** The historical audit found
+**Reviewed activity assignment remains pending.** The historical audit found
 that the old letter clips could not be joined to PK's score-section tables:
 
 | Piece | Historical letter segments per recording | Peter's score sections |
@@ -807,8 +852,9 @@ bar proportion does not locate its rests. Old letter indices cannot serve as
 score-section IDs. V2 now supplies explicit S-numbered sections and exact
 motion sample windows; its new manifests record those IDs directly. Confirm
 that PK's existing tables apply to this delivery and resolve the timing
-discrepancies before producing the reviewed activity catalog. No production
-thresholded Playing/Silent analysis has been run.
+discrepancies before producing the reviewed activity catalog. The separately
+authorized provisional v2 policy permits exploratory Playing/Silent runs while
+preserving these unresolved checks.
 Violin A/B, some doubled winds/brass and generic percussion labels also need
 explicit score-part correspondence; recording identities remain provisional.
 
@@ -873,29 +919,50 @@ reviewed acceptance. The explicitly provisional policy may cover the remaining
 segments while retaining all unverified flags. Automatic acceptance is unavailable.
 V2 now has explicit delivered score-section IDs and exact continuous-motion
 sample bounds. Their audio alignment and provisional musician labels remain
-unverified. Production exclusions await the reviewed activity mapping.
+unverified. Reviewed exclusions await the confirmed activity mapping;
+exploratory exclusions require the explicit provisional policy described above.
 
 ## Implementation status (updated 4 December 2026)
 
 | Task | Status | Criticality or follow-up |
 | --- | --- | --- |
-| 1 — Sampling rate | Implemented: 25 Hz, user-confirmed; **reopened by v2 timing audit** | Section frame counts/WAV durations cluster near 30 Hz, with further mismatches. Confirm the effective trajectory clock and recording-specific alignment before rerunning motion analyses. No sampling setting changed. |
-| 2 — Filter comparison | Complete: physical/legacy and continuous/cropped selectors | Each calibration has 27 shared full-piece Hz results and 351 segments per filtering context and frequency reference (Hz or provisional beat). Continuous filtering is the default. One supplied Giant D2/R2 Start segment remains missing. The earlier cropped legacy spectra reproduce the archive exactly. |
-| 3 — Segment tempo | **V2 manifests prepared; PK priors ±15%, initial Rossini Concert-2 ±25% exception and 50 ms edge exclusion implemented.** | 331 available score WAVs; Giant D2/R2 S01 missing. PK approved corrected audio; no revised annotation tables were delivered. Beat unit, bounds adequacy, stability and audio/motion correspondence still need review. Old 351 candidates/gallery remain historical and unaccepted. |
-| 4 — Spatial displays | Complete: both calibrations, segment contexts and frequency references exported | Absolute coordinates and XY norms retain signed cores and record their display denominators; patterns use each observation's empirical leading-component maximum. |
-| 5 — Musician labels | Complete: 2,862 provisional labelled matrices across full pieces and all segment configurations | Uses the named Carmen demo's numeric-ID assignments, retaining Track_ID beside each label. **Peter Keller must double-check by visual inspection**: recording-specific correspondence is unverified and historical violin assignments differ. |
-| 6 — Annotation-based weighting/masking of non-playing musicians | **Playing/Silent complementary section analyses implemented with configurable 20% threshold; production rerun pending.** | Playing retains ≥20% of bars played; Silent retains <20%. Confirm existing PK tables apply to v2 and review track/score-part assignments, including conductor/doubled parts. No activity catalog was fabricated. Current production figures remain unmasked. |
-| 3+6 — Section/tempo/weighting integration | V2 input layout, copied annotations and explicit score IDs prepared | All 331 motion sections match full-recording slices. A complete verified rerun still needs timing resolution, the missing pair and reviewed activity mapping. Exact audio slicing does not prove audio/motion alignment. |
+| 1 — Sampling rate | 25 Hz retained by explicit user authorization; timing remains provisional | V2 frame/WAV durations cluster near 30 Hz, with additional discrepancies. PK/Kiersten must confirm the effective trajectory rate and recording-specific alignment. No resampling or time warp applied. |
+| 2 — Filter comparison | Physical/legacy and continuous/cropped selectors implemented; compact v2 production rerun in progress | Separate Measured, Playing and Silent results are being produced in Hz and provisional beat units. Full pieces remain shared Hz estimates. Continuous filtering remains the default. |
+| 3 — Segment tempo | MIR completed on all 331 supplied v2 WAVs; 291 candidates eligible for provisional normalization | 39 have no whole-WAV peak, one raw estimate lies outside its requested bounds, and Giant D2/R2 S01 is missing. PK priors ±15%, initial Rossini Concert-2 ±25% exception and 50 ms audio-edge exclusion. All candidates remain unaccepted; review beat unit, stability, bounds adequacy and alignment. |
+| 4 — Spatial displays | Implemented and real-v2 smoke checked; production exports in progress | Absolute coordinates and XY magnitudes retain signed cores, record display scaling and use each observation's empirical leading-component maximum. |
+| 5 — Musician labels | Provisional labels retained in v2 displays | **PK must double-check identities by visual inspection**, especially recording-specific correspondence and historical violin conflicts. Labels are not verified score-part assignments. |
+| 6 — Annotation-based masking of non-playing musicians | Complementary Playing/Silent runs implemented and smoke checked; provisional production in progress | Playing retains ≥20% of annotated bars, Silent <20%. User-approved assumptions: subgroup means for ambiguous parts, Violin A/B = 1/2, conductor active, score-absent groups inactive. PK must review. Of 331 supplied sections, 269 have nonempty Silent groups; 62 correctly yield no Silent GED. |
+| 6+3 — Section/tempo/mask integration | Corrected S-numbered manifests join both tempo priors and provisional activity; production in progress | Every supplied motion section exactly matches its full-recording slice. Exact audio slicing does not prove audio/motion alignment. Confirm existing PK tables apply to v2 and supply Giant D2/R2 S01. |
+
+The 4 December implementation passed **50 MATLAB pipeline tests** and all
+**30 Python tests**. A final provisional-provenance assertion passed separately;
+all 14 report tests were rerun successfully after the final wording changes.
+The seven v2-preparation tests passed after adding duplicate-track validation;
+all nine beat-core tests passed after checking inclusive annotation bounds and
+holding out-of-range candidates without changing the source catalog.
+MATLAB static analysis of all six changed MATLAB files found only
+style/performance messages, with no parser errors. A reduced real-v2 run
+estimated one full recording and complementary Playing/Silent S01 cores,
+exported 19 report figures and passed the report's provenance and mask checks.
+Compact-storage regression tests verified exact equality of every GED field
+other than the deliberately omitted projections and the added storage marker.
+No toolbox functions were changed.
+
+The run artifacts, compact-core audit, report validation and final explorer
+are routed under `FREQNESS_Output/_Run_2026-12-04_v2_provisional`.
+Production completion counts will be recorded after the queues finish.
 
 The November 29 provisional production run completed **1,404 new segment cores**: 351
-segments under both calibrations and both filtering contexts. The explorer
-now includes **9,118 original MATLAB figures** and **216 component-1/H2
+segments under both calibrations and both filtering contexts. The historical explorer
+includes **9,118 original MATLAB figures** and **216 component-1/H2
 segment-overlay pairs with equal-weight means**, covering the Hz and
 provisional beat references, plus **40 session-comparison pairs** (five pieces
 under eight configurations). Individual segments use green-to-gold; comparisons
 use the full-piece session colors. Full pieces retain their Hz session overlays.
-The current report is
-`FREQNESS_Output/_Run_2026-11-30_session_means/report/index.html`.
+The historical v1 report is
+`FREQNESS_Output/_Run_2026-11-30_session_means/report/index.html`; its figures
+remain available even though its superseded numerical cores were removed;
+their non-GED provenance was archived as described above.
 Opening segments defaults to physical filters, continuous context and
 provisional normalization, with **Session averages** selected. Returning from Full pieces restores the normalized
 segment default; an explicit Hz selection remains available within segments.

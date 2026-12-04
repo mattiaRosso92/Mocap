@@ -21,8 +21,8 @@ addpath(genpath(fullfile(path_toolbox,'FREQNESS_Functions')))
 addpath(genpath(fullfile(path_toolbox,'FREQNESS_ExternalFunctions')))
 
 CFG = [];
-CFG.common.data_path = fullfile(path_study,'concertproject_kiersten','data');
-CFG.common.output_path = fullfile(path_study,'FREQNESS_Output');
+CFG.common.data_path = fullfile(path_study,'concertproject_kiersten_v2','data');
+CFG.common.output_path = fullfile(path_study,'FREQNESS_Output','V2');
 CFG.common.pieces = ["carmen" "giant" "juliet" "siviglia" "strings"];
 CFG.common.recordings = strings(0,1); % Empty = all; otherwise exact file stems.
 
@@ -49,6 +49,9 @@ CFG.common.tempo_policy = validatestring( ...
     'reviewed',{'reviewed','provisional_whole_wav'});
 CFG.common.minimum_cycles = 3; % Descriptive flag; never changes the grid.
 CFG.common.ncomps = 4; % Spatial patterns/time series; all eigenvalues survive.
+% False keeps all spectra/patterns/eigenvectors but omits GED.ts when saving.
+% Estimation is unchanged; future time-series analyses require recomputation.
+CFG.common.save_timeseries_flag = true;
 CFG.common.regularisation = .01;
 CFG.common.method = 'ged';
 CFG.common.kinematics = 'position';
@@ -72,6 +75,8 @@ CFG.block2.filter_context = validatestring( ...
 % Prop is bars played / section bars, not an elapsed-time fraction.
 CFG.block2.exclude_inactive_flag = false;
 CFG.block2.activity_file = '';
+% Provisional subgroup assignments require explicit opt-in and stay unreviewed.
+CFG.block2.activity_policy = 'reviewed'; % Or 'provisional_subgroup'.
 CFG.block2.playing_threshold = .20; % Initial choice; vary in later sensitivity analyses.
 CFG.block2.orchestra_modes = ["playing" "silent"]; % Complementary section runs.
 % 'inactive_only' retains the previous contract-1, fully-inactive-only analysis.
@@ -114,6 +119,7 @@ assert(all(CFG.common.frex < CFG.common.srate/2), ...
     'CFG.common.frex must lie strictly below srate/2.');
 validateattributes(CFG.common.ncomps,{'numeric'}, ...
     {'scalar','integer','positive'});
+validateattributes(CFG.common.save_timeseries_flag,{'logical'},{'scalar'});
 validateattributes(CFG.common.regularisation,{'numeric'}, ...
     {'real','finite','scalar','>=',0,'<',1});
 validateattributes(CFG.common.srate_confirmed_flag,{'logical'},{'scalar'});
@@ -213,6 +219,9 @@ end
 % This catalog does not verify the separate provisional instrument labels.
 validateattributes(CFG.block2.exclude_inactive_flag,{'logical'},{'scalar'});
 exclude_inactive_flag = CFG.block2.exclude_inactive_flag;
+CFG.block2.activity_policy = validatestring(CFG.block2.activity_policy, ...
+    {'reviewed','provisional_subgroup'});
+provisional_activity_flag = strcmp(CFG.block2.activity_policy,'provisional_subgroup');
 if exclude_inactive_flag
     validateattributes(CFG.block2.playing_threshold,{'numeric'}, ...
         {'real','finite','scalar','>=',0,'<=',1});
@@ -239,6 +248,11 @@ if exclude_inactive_flag
         'Orchestra:InvalidActivityCatalog', ...
         'Expected activity contract version 1 or 2 and analysis_unit=existing_movement_segment.');
     threshold_activity_flag = activity_catalog.contract_version == 2;
+    assert(~provisional_activity_flag || (threshold_activity_flag && ...
+        isfield(activity_catalog,'assignment_policy') && ...
+        strcmp(activity_catalog.assignment_policy,'provisional_subgroup')), ...
+        'Orchestra:InvalidProvisionalActivity', ...
+        'Provisional activity requires a contract-2 catalog with explicit provisional_subgroup assignments.');
     assert((threshold_activity_flag && all(ismember(orchestra_modes,["playing" "silent"]))) || ...
         (~threshold_activity_flag && isequal(orchestra_modes,"inactive_only")), ...
         'Orchestra:ActivityProportionsRequired', ...
@@ -314,6 +328,9 @@ core_settings = struct('contract_version',2,'srate',CFG.common.srate, ...
     'filter_type',CFG.common.filter_type, ...
     'estimator_sha256',core_sha256,'filter_width_sha256',width_sha256, ...
     'coordinate_policy','all_csv_xy_tracks_zero_z_no_preprocessing');
+if ~CFG.common.save_timeseries_flag
+    core_settings.timeseries_storage = "omitted_after_estimation";
+end
 % Keep the established Hz signature and cache contract exactly unchanged.
 % Only beat runs add the catalog fingerprint, ratio grid, and support rule.
 if beat_reference_flag
@@ -327,6 +344,9 @@ if beat_reference_flag
         core_settings.tempo_policy = "provisional_whole_wav";
         core_settings.normalization_status = "provisional";
         core_settings.tempo_selection = "strongest_whole_WAV_MIR_candidate_no_octave_adjustment";
+        if tempo_catalog.score_section_mapping_applied
+            core_settings.tempo_bounds_policy = "require_candidate_within_annotated_bounds";
+        end
     end
 end
 signature_engine = java.security.MessageDigest.getInstance('SHA-256');
@@ -363,6 +383,9 @@ if continuous_context_flag
         'covariance_policy',"same_manifest_section_for_signal_and_reference", ...
         'timeseries_policy',"complete_input_broadband_projections", ...
         'minimum_cycles',CFG.common.minimum_cycles);
+    if ~CFG.common.save_timeseries_flag
+        segment_settings.timeseries_policy = "complete_input_projections_omitted_after_estimation";
+    end
     signature_engine.update(uint8(jsonencode(segment_settings)));
     signature_bytes = typecast(signature_engine.digest(),'uint8');
     segment_settings_signature = lower(reshape(dec2hex(signature_bytes,2)',1,[]));
@@ -388,6 +411,9 @@ if exclude_inactive_flag
         activity_settings.orchestra_mode = orchestra_mode;
         activity_settings.playing_threshold = CFG.block2.playing_threshold;
         activity_settings.partial_policy = "threshold_on_bars_played_proportion";
+    end
+    if provisional_activity_flag
+        activity_settings.assignment_policy = "provisional_subgroup";
     end
     signature_engine.update(uint8(jsonencode(activity_settings)));
     signature_bytes = typecast(signature_engine.digest(),'uint8');
@@ -515,6 +541,9 @@ if CFG.block1.run_flag
             'coordinate_policy',"all_csv_xy_tracks_zero_z_no_preprocessing", ...
             'segment',struct(),'core_source',core_source, ...
             'core_provenance',core_provenance,'settings_signature',string(settings_signature));
+        if ~CFG.common.save_timeseries_flag
+            analysis_info.timeseries_storage = "omitted_after_estimation";
+        end
 
         FULL.ntracks(filei) = ntracks;
         FULL.npnts(filei) = npnts;
@@ -550,9 +579,13 @@ if CFG.block1.run_flag
             'Invalid eigenspectrum dimensions, values, or normalization: %s.',source_file);
         GED.filter_width_calibration = string(filter_width_calibration);
         GED.filter_type = string(filter_type);
+        if ~CFG.common.save_timeseries_flag
+            GED.ts = []; % Deliberate storage omission, not scientific zeros.
+            GED.timeseries_storage = "omitted_after_estimation";
+        end
         output_folder = fileparts(output_file);
         if ~isfolder(output_folder); mkdir(output_folder); end
-        % Complete eigenspectrum; retained patterns/eigenvectors/time series.
+        % Complete eigenspectrum and patterns/eigenvectors; optional time series.
         % One file per observation makes expensive stages resumable.
         temporary_file = [tempname(output_folder) '.mat'];
         save(temporary_file,'GED','analysis_info','CFG','frex','srate', ...
@@ -683,7 +716,8 @@ if CFG.block2.run_flag
                 end
                 this_activity = activity_rows(idx_activity);
                 SEG.ActivityStatus(segi) = string(this_activity.status);
-                if ~strcmp(this_activity.status,'reviewed')
+                if ~strcmp(this_activity.status,'reviewed') && ...
+                        ~(provisional_activity_flag && strcmp(this_activity.status,'provisional'))
                     SEG.ActivityReviewReason(segi) = "Activity mapping has not been reviewed for this movement window.";
                     continue
                 end
@@ -734,6 +768,7 @@ if CFG.block2.run_flag
                 end
                 this_tempo = tempo_rows(idx_tempo);
                 SEG.TempoStatus(segi) = string(this_tempo.status);
+                tempo_outside_bounds_flag = false;
                 eligible_tempo = strcmp(this_tempo.status,'accepted') && ...
                     islogical(this_tempo.eligible_flag) && isscalar(this_tempo.eligible_flag) && ...
                     this_tempo.eligible_flag && isnumeric(this_tempo.beat_hz) && ...
@@ -753,11 +788,23 @@ if CFG.block2.run_flag
                         isreal(this_tempo.whole_primary_bpm) && ...
                         isscalar(this_tempo.whole_primary_bpm) && ...
                         isfinite(this_tempo.whole_primary_bpm) && this_tempo.whole_primary_bpm > 0;
+                    if eligible_tempo && tempo_catalog.score_section_mapping_applied
+                        validateattributes(this_tempo.bounds_bpm,{'numeric'}, ...
+                            {'real','finite','vector','numel',2,'positive','increasing'});
+                        % MIR peak interpolation can exceed its requested lag
+                        % bounds. Preserve the raw estimate; do not clamp it.
+                        tempo_outside_bounds_flag = this_tempo.whole_primary_bpm < this_tempo.bounds_bpm(1) || ...
+                            this_tempo.whole_primary_bpm > this_tempo.bounds_bpm(2);
+                        eligible_tempo = ~tempo_outside_bounds_flag;
+                    end
                 end
                 if ~eligible_tempo
                     SEG.TempoReviewReason(segi) = "Tempo is not accepted, eligible, finite and positive.";
                     if provisional_tempo_flag
                         SEG.TempoReviewReason(segi) = "No finite positive whole-WAV MIR candidate in an unreviewed source row.";
+                        if tempo_outside_bounds_flag
+                            SEG.TempoReviewReason(segi) = "Whole-WAV candidate is outside annotated search bounds; review required.";
+                        end
                     end
                     continue
                 end
@@ -1058,6 +1105,10 @@ if CFG.block2.run_flag
                         "strongest_whole_WAV_MIR_candidate_no_octave_adjustment";
                     analysis_info.tempo_provenance.selected_bpm = 60*beat_frex;
                     analysis_info.tempo_provenance.manual_review_required = true;
+                    if tempo_catalog.score_section_mapping_applied
+                        analysis_info.tempo_provenance.tempo_bounds_policy = ...
+                            "require_candidate_within_annotated_bounds";
+                    end
                 end
             end
             if continuous_context_flag
@@ -1097,7 +1148,7 @@ if CFG.block2.run_flag
                 analysis_info.coordinate_policy = "csv_xy_zero_z_with_reviewed_inactive_marker_noise";
                 analysis_info.marker_noise = struct('policy',"independent_white_noise", ...
                     'catalog_file',string(CFG.block2.activity_file), ...
-                    'catalog_sha256',string(activity_sha256),'activity_status',"reviewed", ...
+                    'catalog_sha256',string(activity_sha256),'activity_status',string(this_activity.status), ...
                     'annotation_source',string(this_activity.annotation_source), ...
                     'excluded_track_ids',track_ids(bad_markers),'bad_markers',bad_markers, ...
                     'partial_track_ids',track_ids(playing_status == "partial"), ...
@@ -1110,8 +1161,15 @@ if CFG.block2.run_flag
                     analysis_info.marker_noise.proportion_basis = "bars_played";
                     analysis_info.marker_noise.retained_track_ids = track_ids(mask_retained);
                 end
+                if provisional_activity_flag
+                    analysis_info.coordinate_policy = "csv_xy_zero_z_with_provisional_inactive_marker_noise";
+                    analysis_info.marker_noise.assignment_policy = "provisional_subgroup";
+                end
             end
 
+            if ~CFG.common.save_timeseries_flag
+                analysis_info.timeseries_storage = "omitted_after_estimation";
+            end
             SEG.ntracks(segi) = ntracks;
             SEG.npnts(segi) = segment_npnts;
             if continuous_context_flag; SEG.FilterContextSamples(segi) = npnts; end
@@ -1173,9 +1231,13 @@ if CFG.block2.run_flag
                 assert(max(abs(GED.frex_norm(:)-CFG.common.beat_ratios(:))) < 1e-12, ...
                     'Beat-normalized frequencies must preserve the complete requested ratio grid.');
             end
+            if ~CFG.common.save_timeseries_flag
+                GED.ts = []; % All estimator checks precede this storage-only step.
+                GED.timeseries_storage = "omitted_after_estimation";
+            end
             output_folder = fileparts(output_file);
             if ~isfolder(output_folder); mkdir(output_folder); end
-            % Complete eigenspectrum; retained patterns/eigenvectors/time series.
+            % Complete eigenspectrum and patterns/eigenvectors; optional time series.
             % One file per observation makes expensive stages resumable.
             temporary_file = [tempname(output_folder) '.mat'];
             save(temporary_file,'GED','analysis_info','CFG','frex','srate', ...
@@ -1346,6 +1408,11 @@ if CFG.block3.run_flag
                     else
                         marker_noise_label = sprintf('Silent orchestra (bars played < %.1f%%)',100*CFG.block2.playing_threshold);
                     end
+                end
+                if isfield(CFG.block2,'activity_policy') && ...
+                        strcmp(CFG.block2.activity_policy,'provisional_subgroup')
+                    visual_settings.activity_policy = "provisional_subgroup";
+                    marker_noise_label = [marker_noise_label ' | PROVISIONAL assignments'];
                 end
             end
             support_display_flag = display_frequency_reference == "beat" || continuous_display_flag;

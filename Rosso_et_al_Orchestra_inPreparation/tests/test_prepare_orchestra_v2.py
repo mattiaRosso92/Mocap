@@ -100,6 +100,39 @@ class PrepareV2Tests(unittest.TestCase):
             self.prepare(overwrite=True)
         self.assertEqual(original.read_text(), 'user file')
 
+    def test_provisional_subgroups_preserve_assumptions_and_threshold_complements(self):
+        annotations = self.study / 'Sections_annotations'
+        (annotations / 'tidy_subgroups.csv').write_text(
+            'Piece,SectionNr,TempoBPM,Subgroup,Prop\n'+''.join(
+                f'{composer},{section},120,{group},{value}\n'
+                for composer in prepare_v2.PIECES for section in (1, 2)
+                for group, value in [('Violin 1', .2), ('Flutes', .199)]))
+        (self.study / 'orchestra_provisional_labels.csv').write_text(
+            'track_id,label\n1,Conductor L\n2,ViolinA 1\n3,Flute 2\n4,Harp 1\n')
+        rows = ['frame,1x,1y,2x,2y,3x,3y,4x,4y\n']+[
+            str(frame)+',1,2,3,4,5,6,7,8\n' for frame in range(1, 11)]
+        (self.full / 'movement.csv').write_text(''.join(rows))
+        (self.section / 'movement.csv').write_text(rows[0]+''.join(rows[4:7]))
+        self.prepare()
+        catalog = prepare_v2.prepare_provisional_activity(self.dataset)
+        self.assertFalse(catalog['reviewed'])
+        self.assertEqual(catalog['assignment_policy'], 'provisional_subgroup')
+        self.assertEqual(len(catalog['observations']), 2)  # Missing source remains explicit.
+        row = catalog['observations'][1]
+        self.assertEqual(row['status'], 'provisional')
+        self.assertEqual(row['playing_proportion'], [1, .2, .199, 0])
+        self.assertEqual(row['track_ids'], [1, 2, 3, 4])
+        self.assertIn('absent_from_piece_score', row['track_assignments'][3])
+        self.assertEqual(row['manifest_sha256'], prepare_v2.sha256_file(self.manifest))
+        playing = [value >= .2 for value in row['playing_proportion']]
+        silent = [value < .2 for value in row['playing_proportion']]
+        self.assertEqual(playing, [True, True, False, False])
+        self.assertTrue(all(active != inactive for active, inactive in zip(playing, silent)))
+        labels_file = self.dataset / 'annotations/orchestra_provisional_labels.csv'
+        labels_file.write_text(labels_file.read_text()+'2,ViolinB 1\n')
+        with self.assertRaisesRegex(ValueError, 'unique trajectory IDs'):
+            prepare_v2.prepare_provisional_activity(self.dataset)
+
 
 if __name__ == '__main__':
     unittest.main()

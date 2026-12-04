@@ -206,11 +206,104 @@ def main():
     parser.add_argument('--dataset', type=Path)
     parser.add_argument('--configured-srate', type=float, default=25)
     parser.add_argument('--overwrite', action='store_true')
+    parser.add_argument('--provisional-activity', action='store_true',
+                        help='Apply the user-approved provisional subgroup assignments; never mark them reviewed.')
     args = parser.parse_args()
     report = prepare(args.study, args.dataset or args.study / 'concertproject_kiersten_v2',
                      args.configured_srate, args.overwrite)
     print(json.dumps({key: len(report[key]) for key in ('full_recordings', 'available_sections', 'missing_sections')}))
     print('Input layout prepared. Full rerun readiness: unresolved; inspect documentation/input_readiness.json.')
+    if args.provisional_activity:
+        catalog = prepare_provisional_activity(args.dataset or args.study / 'concertproject_kiersten_v2', args.overwrite)
+        print(f"Provisional activity catalog: {len(catalog['observations'])} sections; review still required.")
+
+
+def prepare_provisional_activity(dataset, overwrite=False):
+    """Apply the explicit exploratory mapping approved on 4 December 2026.
+
+    Strings/single instruments use their score subgroup; ambiguous numbered
+    winds/brass/percussion use that subgroup's mean across score parts. A
+    subgroup absent from the entire piece is assumed not playing. The two
+    conductor tracks are active. These assumptions are never human review.
+    """
+    dataset = Path(dataset).resolve()
+    annotations = dataset / 'annotations'
+    labels_file = annotations / 'orchestra_provisional_labels.csv'
+    proportions_file = annotations / 'tidy_subgroups.csv'
+    with labels_file.open(newline='') as stream:
+        label_rows = list(csv.DictReader(stream))
+    labels = {int(row['track_id']): row['label'] for row in label_rows}
+    if not labels or len(labels) != len(label_rows):
+        raise ValueError(f'Provisional labels must contain unique trajectory IDs: {labels_file}')
+    groups = {'ViolinA': 'Violin 1', 'ViolinB': 'Violin 2', 'Viola': 'Viola',
+              'Cello': 'Cello', 'Bass': 'Bass', 'Harp': 'Harp', 'Flute': 'Flutes',
+              'Oboe': 'Oboes', 'Clarinet': 'Clarinets', 'Bassoon': 'Bassoons',
+              'Horn': 'Horns', 'Trumpet': 'Trumpets', 'Trombone': 'Trombones',
+              'Tuba': 'Tuba', 'Timpani': 'Timpani', 'Percussion': 'Auxiliary Percussion'}
+    lookup, piece_groups = {}, {}
+    with proportions_file.open(newline='') as stream:
+        for row in csv.DictReader(stream):
+            key = row['Piece'], int(row['SectionNr']), row['Subgroup']
+            value = float(row['Prop'])
+            if not np.isfinite(value) or not 0 <= value <= 1:
+                raise ValueError(f'Invalid bars-played fraction: {key}')
+            if key in lookup and lookup[key] != value:
+                raise ValueError(f'Conflicting subgroup fractions: {key}')
+            lookup[key] = value
+            piece_groups.setdefault(row['Piece'], set()).add(row['Subgroup'])
+    composers = {piece: composer for composer, piece in PIECES.items()}
+    observations = []
+    for manifest in sorted((dataset / 'data/segment-piece-data-fixed-despiked').glob('*/*/segments_manifest.csv')):
+        piece, recording = manifest.parent.parent.name, manifest.parent.name
+        composer = composers[piece]
+        full_motion = dataset / 'data/full-piece-data-fixed-despiked' / piece / (recording+'.csv')
+        with full_motion.open(newline='') as stream:
+            columns = next(csv.reader(stream))
+        track_ids = [int(name[:-1]) for name in columns[1::2]]
+        manifest_hash = sha256_file(manifest)
+        with manifest.open(newline='') as stream:
+            rows = list(csv.DictReader(stream))
+        for row in rows:
+            section = int(row['score_section'])
+            proportions, assignments = [], []
+            for track in track_ids:
+                label = labels[track]  # Missing identities error; they never become silent zeros.
+                if label.startswith('Conductor '):
+                    proportions.append(1.0)
+                    assignments.append('conductor_assumed_active')
+                    continue
+                stem = re.sub(r' \d+$', '', label)
+                group = groups[stem]
+                if group not in piece_groups[composer]:
+                    proportions.append(0.0)
+                    assignments.append(group+': absent_from_piece_score_assumed_not_playing')
+                else:
+                    proportions.append(lookup[(composer, section, group)])
+                    assignments.append(group+': score_subgroup_proportion')
+            observations.append(dict(piece=piece, recording=recording,
+                segment_index=int(row['index']), segment_label=row['label'], score_section=section,
+                manifest_sha256=manifest_hash, status='provisional', track_ids=track_ids,
+                playing_proportion=proportions, proportion_basis='bars_played',
+                annotation_source='PK tidy_subgroups.csv; user-approved provisional track/subgroup mapping 2026-12-04',
+                track_assignments=assignments, source_status=row['source_status']))
+    if not observations:
+        raise ValueError('Prepared movement manifests are required before activity assignment.')
+    catalog = dict(contract_version=2, analysis_unit='existing_movement_segment',
+                   assignment_policy='provisional_subgroup', reviewed=False,
+                   authorization='User approved exploratory subgroup mapping on 2026-12-04',
+                   labels_sha256=sha256_file(labels_file), annotations_sha256=sha256_file(proportions_file),
+                   assumptions=['Violin A/B = score Violin 1/2.',
+                                'Ambiguous individual parts use the instrument-subgroup mean.',
+                                'Conductor tracks are active; score-absent subgroups are not playing.',
+                                'Playing >=20% and Silent <20% are exact complements; proportions measure bars, not time.'],
+                   observations=observations)
+    target = annotations / 'provisional_activity_catalog.json'
+    content = (json.dumps(catalog, indent=2, allow_nan=False)+'\n').encode('utf-8')
+    if target.exists() and target.read_bytes() != content and not overwrite:
+        raise FileExistsError(f'Changed activity catalog; inspect before --overwrite: {target}')
+    if not target.exists() or target.read_bytes() != content:
+        target.write_bytes(content)
+    return catalog
 
 
 if __name__ == '__main__':

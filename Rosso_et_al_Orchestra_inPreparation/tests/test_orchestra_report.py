@@ -218,6 +218,31 @@ class ReportTest(unittest.TestCase):
             self.assertIn('Silent orchestra', page)
             self.assertIn('orchestra:orchestra.value', page)
             self.assertIn("orchestra.disabled=stage==='full_piece'", page)
+            for path in paths:
+                file = path / 'segment_piece' / 'figure_catalog.json'
+                catalog = json.loads(file.read_text())
+                catalog['settings']['activity_policy'] = 'provisional_subgroup'
+                marker = catalog['observations']['marker_noise']
+                marker['activity_status'] = marker['observation']['status'] = 'provisional'
+                marker['assignment_policy'] = 'provisional_subgroup'
+                file.write_text(json.dumps(catalog))
+            context = {'title': 'V2 — PROVISIONAL', 'segmentation': 'Numbered PK score sections',
+                       'timing': '25 Hz assumption; alignment unverified <check>'}
+            validation = report.build_report(paths, root / 'provisional', context)
+            self.assertEqual(validation['run_context'], context)
+            page = (root / 'provisional' / 'segments.html').read_text()
+            self.assertIn('V2 — PROVISIONAL', page)
+            self.assertIn('alignment unverified &lt;check&gt;', page)
+            self.assertIn("activity_assignment_status==='provisional'", page)
+            self.assertNotIn("Historical WAV segments differ", page)
+            provisional_file = paths[0] / 'segment_piece' / 'figure_catalog.json'
+            saved = provisional_file.read_text()
+            invalid = json.loads(saved)
+            del invalid['settings']['activity_policy']
+            provisional_file.write_text(json.dumps(invalid))
+            with self.assertRaisesRegex(ValueError, 'marker replacement provenance'):
+                report.build_report(paths, root / 'unlabelled')
+            provisional_file.write_text(saved)
             silent_file = paths[1] / 'segment_piece' / 'figure_catalog.json'
             original = json.loads(silent_file.read_text())
             invalid = copy.deepcopy(original)

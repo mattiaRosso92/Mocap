@@ -74,7 +74,8 @@ function changeMode(){
  document.querySelector('#tempo-context').textContent=stage==='full_piece'?'Beat normalization is available for musical segments; full pieces are shown in Hz.':reference.value==='beat_provisional'?'PROVISIONAL — verification required: first-ranked whole-WAV MIR candidate, without octave correction. Musical beat level, tempo stability and audio/motion alignment are UNVERIFIED. These scalar candidates may be wrong or may not describe a changing tempo.':reference.value==='beat'?'Only explicitly reviewed, accepted beat frequencies are included. Audio/frame alignment remains a separate limitation. Crosses flag limited cycles within the covariance window; triangles flag filter bandwidths below the filtering input’s Fourier spacing. These diagnostics do not certify narrowband validity.':(DATA.references.includes('beat_provisional')?'Provisional beat-normalized results are available in the frequency selector; tempo and audio/motion alignment still require verification.':DATA.references.includes('beat')?'':'Beat-normalized results are not available in this report.');
  const replaced=all.filter(o=>o.marker_noise_policy==='independent_white_noise');
  const threshold=DATA.playing_threshold==null?'':(100*DATA.playing_threshold).toFixed(1)+'%';
- document.querySelector('#activity-context').textContent=stage==='full_piece'?'Full pieces retain all measured musicians; the Playing/Silent switch applies only to sections.':(['playing','silent'].includes(orchestra.value)?(orchestra.value==='playing'?'Playing orchestra: retain musicians with bars played ≥ ':'Silent orchestra: retain musicians with bars played < ')+threshold+'. Excluded markers receive tiny independent noise throughout continuous filtering. “Silent” can include occasional playing; this is a bar proportion, not elapsed time.':replaced.length?'Historical inactivity mask: only fully inactive musicians are replaced.':'Measured orchestra: all supplied trajectories retained; this is not the thresholded Playing analysis.')+(!datasets.segment_piece?' Results unavailable for this combination. Corrected section boundaries and annotations are required for the production rerun.':'');
+ document.querySelector('#activity-context').textContent=stage==='full_piece'?'Full pieces retain all measured musicians; the Playing/Silent switch applies only to sections.':(['playing','silent'].includes(orchestra.value)?(orchestra.value==='playing'?'Playing orchestra: retain musicians with bars played ≥ ':'Silent orchestra: retain musicians with bars played < ')+threshold+'. Excluded markers receive tiny independent noise throughout the filtering input. “Silent” can include occasional playing; this is a bar proportion, not elapsed time.':replaced.length?'Historical inactivity mask: only fully inactive musicians are replaced.':'Measured orchestra: all supplied trajectories retained; this is not the thresholded Playing analysis.')+(!datasets.segment_piece?' Results unavailable for this combination; see the run status and coverage notes.':'');
+ if(all.some(o=>o.activity_assignment_status==='provisional'))document.querySelector('#activity-context').textContent+=' PROVISIONAL subgroup assignments: musician identities, violin groups and ambiguous score parts require PK review; conductor assumed active.';
  const provisional=all.filter(o=>o.matrix_label_status==='provisional').length;
  document.querySelector('#label-context').textContent=provisional?provisional+' activation matrices use provisional musician/instrument labels from the Carmen demo. Numeric track IDs are retained. Peter Keller must double-check the assignments by visual inspection.':'Activation matrices retain numeric track IDs; musician labels are not supplied for this selection.';
  document.querySelector('#coverage').textContent=all.length+' observations in this selection. '+(stage?[datasets[stage]].filter(Boolean):Object.values(datasets)).map(d=>d.missing_text||'').filter(Boolean).filter((v,i,a)=>a.indexOf(v)===i).join(' ');
@@ -98,10 +99,14 @@ def as_list(value):
     return value if isinstance(value, list) else [value]
 
 
-def build_report(visualization_paths, report_path):
+def build_report(visualization_paths, report_path, run_context=None):
     """Combine independently computed calibrations; never relabel a result."""
     paths = [visualization_paths] if isinstance(visualization_paths, (str, Path)) else visualization_paths
     report_path = Path(report_path).resolve()
+    run_context = {} if run_context is None else run_context
+    if not isinstance(run_context, dict) or any(not isinstance(value, str) or not value.strip()
+                                               for value in run_context.values()):
+        raise ValueError('Run context must contain nonempty descriptive text fields.')
     datasets, figure_paths, palettes, orchestra_modes, playing_thresholds = {}, set(), [], set(), set()
     segment_palettes = []
 
@@ -217,9 +222,13 @@ def build_report(visualization_paths, report_path):
                         expected_indices = [i+1 for i, status in enumerate(statuses) if status == 'inactive']
                     ratio, seed = marker_info.get('noise_sd_ratio'), marker_info.get('seed')
                     toolbox_info = marker_info.get('toolbox_info', {})
+                    activity_status = activity.get('status')
+                    provisional_activity = (activity_status == 'provisional'
+                        and settings.get('activity_policy') == 'provisional_subgroup'
+                        and marker_info.get('assignment_policy') == 'provisional_subgroup')
                     if (marker_info.get('policy') != marker_policy
-                            or marker_info.get('activity_status') != 'reviewed'
-                            or activity.get('status') != 'reviewed'
+                            or marker_info.get('activity_status') != activity_status
+                            or not (activity_status == 'reviewed' or provisional_activity)
                             or marker_info.get('scope') != 'complete_filtering_input'
                             or not marker_info.get('annotation_source')
                             or toolbox_info.get('policy') != marker_policy
@@ -237,6 +246,7 @@ def build_report(visualization_paths, report_path):
                             or not math.isfinite(seed) or int(seed) != seed or not 0 <= seed <= 2**32 - 1):
                         raise ValueError(f'Invalid marker replacement provenance: {source}')
                     observation['marker_noise_policy'] = marker_policy
+                    observation['activity_assignment_status'] = activity_status
                 if observation.get('filter_width_calibration') != calibration:
                     raise ValueError(f'Observation calibration disagrees with catalog: {source}')
                 if observation.get('frequency_reference', 'hz') != reference:
@@ -389,6 +399,7 @@ def build_report(visualization_paths, report_path):
     if not available_modes:
         available_modes = ['measured']
     payload = {'datasets': datasets, 'calibrations': calibrations, 'references': references,
+               'run_context': run_context,
                'orchestra_modes': available_modes, 'default_orchestra_mode': available_modes[0],
                'playing_threshold': next(iter(playing_thresholds), None),
                'default_segment_reference': default_segment_reference,
@@ -404,7 +415,7 @@ def build_report(visualization_paths, report_path):
         'bandwidth_below_resolution', 'matrix_label_status', 'matrix_label_review',
         'filter_context', 'covariance_n_samples', 'covariance_duration_s',
         'filter_context_n_samples', 'filter_context_duration_s', 'normalization_status',
-        'marker_noise_policy', 'replaced_marker_count'}
+        'marker_noise_policy', 'replaced_marker_count', 'activity_assignment_status'}
     overlay_fields = {'piece', 'recording', 'title', 'labels', 'ncurves',
         'figures', 'insufficient_cycles_flag', 'bandwidth_below_resolution_flag', 'mean_nsegments', 'marker_noise_flag'}
     for key, stages in datasets.items():
@@ -425,6 +436,11 @@ def build_report(visualization_paths, report_path):
     report_path.mkdir(parents=True, exist_ok=True)
 
     def page(title, body, stage='', piece=''):
+        run_banner = ('<div class="note"><strong>'+html.escape(run_context.get('title', 'Analysis context'))+
+                      '</strong><br>'+'<br>'.join(html.escape(value) for key, value in run_context.items()
+                                                 if key != 'title')+'</div>') if run_context else ''
+        section_note = html.escape(run_context.get('segmentation',
+            "Historical WAV segments differ from Peter's score sections."))
         nav = '<nav>' + ''.join(f'<a data-navigation class="{"active" if key == stage else ""}" href="{url}">{label}</a>'
             for key, url, label in [('', 'index.html', 'Overview'), ('full_piece', 'full-pieces.html', 'Full pieces'), ('segment_piece', 'segments.html', 'Musical segments')]) + '</nav>'
         calibration_options = ''.join(f'<option value="{c}">{c.title()}</option>' for c in calibrations)
@@ -437,11 +453,11 @@ def build_report(visualization_paths, report_path):
             if mode != 'inactive_only' or mode in available_modes)
         script_data = json.dumps(ui_payload, separators=(',', ':')).replace('</', '<\\/')
         return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{html.escape(title)} · Orchestra FREQ-NESS</title><style>{CSS}{palette_css}</style></head><body data-stage="{stage}" data-piece="{piece}">
-<header><div class="muted">ORCHESTRA STUDY · MATLAB FIGURES</div><h1>{html.escape(title)}</h1>
+<header><div class="muted">ORCHESTRA STUDY · MATLAB FIGURES</div><h1>{html.escape(title)}</h1>{run_banner}
 <div class="panel filters"><label>Section orchestra<select id="orchestra">{orchestra_options}</select></label><label>Filter calibration<select id="calibration">{calibration_options}</select></label><label>Frequency reference<select id="reference">{reference_options}</select></label><label>Segment filtering<select id="filter-context">{context_options}</select></label></div>{nav}
 <div class="note"><strong id="provenance"></strong><br><span id="filter-context-note"></span><br><strong id="tempo-context"></strong><br>Component 1 and complete-spectrum H2 are shown separately. Session comparisons show one equally weighted segment mean per recording, with rehearsals and concerts kept separate. Individual-segment views retain every curve and a black mean. H2 is averaged after its per-segment calculation. Segment counts can differ between sessions; missing segments are not imputed. Each spatial display uses its observation’s highest analyzed component-1 bin; boundary maxima are flagged. Magnitudes affect displays only; signed cores are preserved.<br><span id="label-context"></span><br><strong id="activity-context"></strong></div>
 <div class="legend" id="session-legend"><span>First rehearsal</span><span class="gradient"></span><span>Last rehearsal</span><span class="purple"></span><span>Concerts; Concert 2 dashed</span></div><div class="legend" id="segment-legend" hidden><span>First segment</span><span class="gradient" style="background:linear-gradient(90deg,var(--segment-first),var(--segment-last))"></span><span>Last segment in score order</span><span>Black: equal-weight segment mean</span></div></header><main>{body}</main>
-<footer><span id="coverage"></span> <a href="figure_catalog.json">Figure catalog and numerical values</a>.<br>H2 = −ln Σp², normalized across the complete eigenspectrum. Raw H2 depends on channel count. Leading components are ranked independently at each frequency.<br>Absolute coordinate and XY-magnitude overhead views use separate, recorded observation-level maxima; matrices retain raw absolute weights. These show relative spatial distributions, not cross-recording absolute movement amplitudes. Z is unmeasured. Provisional labels do not establish recording-specific identities. Playing/Silent section analyses use complementary thresholds on the proportion of bars played. Excluded markers receive independent tiny noise; original dimensions are retained. Silent does not mean zero playing. Corrected section boundaries and annotations are still needed for the production rerun.<br>Audio/frame alignment remains unresolved; the 25 Hz analysis rate is user-confirmed, not independently verified camera metadata. Existing WAV segments differ from Peter's new score sections. Boundary maxima need not be interior spectral peaks, and short segments may not resolve the narrowest filters. These descriptive plots do not test the plasticity hypothesis.</footer>
+<footer><span id="coverage"></span> <a href="figure_catalog.json">Figure catalog and numerical values</a>.<br>H2 = −ln Σp², normalized across the complete eigenspectrum. Raw H2 depends on channel count. Leading components are ranked independently at each frequency.<br>Absolute coordinate and XY-magnitude overhead views use separate, recorded observation-level maxima; matrices retain raw absolute weights. These show relative spatial distributions, not cross-recording absolute movement amplitudes. Z is unmeasured. Provisional labels do not establish recording-specific identities. Playing/Silent section analyses use complementary thresholds on the proportion of bars played. Excluded markers receive independent tiny noise; original dimensions are retained. Silent does not mean zero playing. The assignment status is shown for the selected results.<br>Audio/frame alignment remains unresolved; the 25 Hz analysis rate is user-confirmed, not independently verified camera metadata. {section_note} Boundary maxima need not be interior spectral peaks, and short segments may not resolve the narrowest filters. These descriptive plots do not test the plasticity hypothesis.</footer>
 <script>const DATA={script_data};{JS}</script></body></html>'''
 
     body = '''<section class="panel"><h2>Full pieces and musical segments</h2><p>Choose the filter calibration above. Each selection displays independently estimated results. Full-piece overlays remain in Hz and compare sessions within each piece; segment landscapes open on the comparison of recording means. Switch to Individual segments to inspect score-label order within each recording. Both views use the selected frequency reference.</p><table><thead><tr><th>Piece</th><th>Full pieces (Hz)</th><th>Musical segments</th></tr></thead><tbody id="overview-rows"></tbody></table></section><section class="panel"><h2>Spatial displays</h2><p>Absolute activation matrices and overhead coordinate views retain the existing plots. XY vector magnitude adds an orientation-invariant view in the measured image plane, computed as sqrt(X² + Y²) from the signed pattern weights before display scaling. All spatial views use the same empirical leading-component peak.</p></section>'''
@@ -455,6 +471,7 @@ def build_report(visualization_paths, report_path):
             (report_path/filename).write_text(page(name+(' · '+piece.title() if piece else ''), body, stage, piece))
     (report_path/'figure_catalog.json').write_text(json.dumps(payload, indent=2))
     validation = {'calibrations': calibrations, 'frequency_references': references,
+        'run_context': run_context,
         'filter_contexts': contexts, 'default_filter_context': contexts[0],
         'default_segment_reference': default_segment_reference,
         'default_calibration': calibrations[0], 'original_figures': len(figure_paths),
@@ -470,5 +487,7 @@ if __name__ == '__main__':
     parser.add_argument('--visualization-path', type=Path, action='append', required=True,
                         help='Repeat for independently computed calibration/reference runs.')
     parser.add_argument('--output-path', type=Path, required=True)
+    parser.add_argument('--run-context', type=Path, help='JSON object describing dataset and provisional assumptions.')
     args = parser.parse_args()
-    print(json.dumps(build_report([p.resolve() for p in args.visualization_path], args.output_path), indent=2))
+    print(json.dumps(build_report([p.resolve() for p in args.visualization_path], args.output_path,
+        json.loads(args.run_context.read_text()) if args.run_context else None), indent=2))

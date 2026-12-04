@@ -269,6 +269,52 @@ verifyEmpty(testCase,empty_catalog.overlays);
 verifyEqual(testCase,string(empty_catalog.settings.orchestra_mode),"silent");
 end
 
+function testProvisionalActivityRequiresOptInAndPreservesStatus(testCase)
+fixture = make_threshold_fixture();
+cleanup = onCleanup(@() rmdir(fixture.root,'s'));
+catalog = jsondecode(fileread(fixture.activity_file));
+catalog.assignment_policy = 'provisional_subgroup';
+for rowi = 1:numel(catalog.observations)
+    catalog.observations(rowi).status = 'provisional';
+end
+write_json(fixture.activity_file,catalog);
+blocked = execute_pipeline(testCase,fixture,true,"continuous_recording","physical", ...
+    false,false,"hz",1e-6,0,["playing" "silent"]);
+verifyTrue(testCase,all(blocked.SEG_RUNS{1}.Status=="activity_review"));
+allowed = execute_pipeline(testCase,fixture,true,"continuous_recording","physical", ...
+    false,true,"hz",1e-6,0,["playing" "silent"],.20,"provisional_subgroup");
+for modei = 1:2
+    saved = load(allowed.SEG_RUNS{modei}.CoreFile(1));
+    verifyEqual(testCase,saved.analysis_info.marker_noise.activity_status,"provisional");
+    verifyEqual(testCase,saved.analysis_info.coordinate_policy,"csv_xy_zero_z_with_provisional_inactive_marker_noise");
+    verifyEqual(testCase,saved.analysis_info.marker_noise.assignment_policy,"provisional_subgroup");
+end
+playing = load(allowed.SEG_RUNS{1}.CoreFile(1));
+silent = load(allowed.SEG_RUNS{2}.CoreFile(1));
+verifyEqual(testCase,playing.GED.bad_markers,2);
+verifyEqual(testCase,silent.GED.bad_markers,[1 3]);
+end
+
+function testCompactCoreOnlyOmitsProjectedTimeSeries(testCase)
+fixture = make_fixture();
+cleanup = onCleanup(@() rmdir(fixture.root,'s'));
+full = execute_pipeline(testCase,fixture,false,"continuous_recording","physical",true);
+compact = execute_pipeline(testCase,fixture,false,"continuous_recording","physical", ...
+    true,false,"hz",1e-6,0,"inactive_only",.20,"reviewed",false);
+verifyNotEqual(testCase,full.CFG.common.results_path,compact.CFG.common.results_path);
+original_files = [full.FULL.CoreFile; full.SEG.CoreFile];
+compact_files = [compact.FULL.CoreFile; compact.SEG.CoreFile];
+for filei = 1:numel(original_files)
+    original = load(original_files(filei),'GED');
+    saved = load(compact_files(filei),'GED','analysis_info');
+    verifyNotEmpty(testCase,original.GED.ts);
+    verifyEmpty(testCase,saved.GED.ts);
+    verifyEqual(testCase,saved.analysis_info.timeseries_storage,"omitted_after_estimation");
+    verifyEqual(testCase,rmfield(original.GED,'ts'), ...
+        rmfield(saved.GED,{'ts','timeseries_storage'}));
+end
+end
+
 function fixture = make_threshold_fixture()
 fixture = make_fixture();
 manifest = readtable(fixture.manifest_file,'TextType','string');
@@ -351,7 +397,7 @@ write_json(fixture.tempo_file,struct('contract_version',1,'analysis_unit','exist
     'observations',vertcat(tempo_rows{:})));
 end
 
-function state = execute_pipeline(testCase,fixture,enabled,context,calibration,run_full,run_visual,reference,ratio,seed,modes,threshold)
+function state = execute_pipeline(testCase,fixture,enabled,context,calibration,run_full,run_visual,reference,ratio,seed,modes,threshold,activity_policy,save_timeseries)
 if nargin < 6; run_full = false; end
 if nargin < 7; run_visual = false; end
 if nargin < 8; reference = "hz"; end
@@ -359,18 +405,24 @@ if nargin < 9; ratio = 1e-6; end
 if nargin < 10; seed = 0; end
 if nargin < 11; modes = "inactive_only"; end
 if nargin < 12; threshold = .20; end
+if nargin < 13; activity_policy = "reviewed"; end
+if nargin < 14; save_timeseries = true; end
 code = testCase.TestData.pipeline_text;
 start = strfind(code,'%% BLOCK 0 -'); code = code(start(1):end);
 code = strrep(code,'script_file = mfilename(''fullpath'');', ...
     sprintf('script_file = ''%s'';',testCase.TestData.pipeline_file));
-code = strrep(code,'CFG.common.data_path = fullfile(path_study,''concertproject_kiersten'',''data'');', ...
+code = strrep(code,'CFG.common.data_path = fullfile(path_study,''concertproject_kiersten_v2'',''data'');', ...
     sprintf('CFG.common.data_path = ''%s'';',fixture.data_path));
-code = strrep(code,'CFG.common.output_path = fullfile(path_study,''FREQNESS_Output'');', ...
+code = strrep(code,'CFG.common.output_path = fullfile(path_study,''FREQNESS_Output'',''V2'');', ...
     sprintf('CFG.common.output_path = ''%s'';',fixture.output_path));
 code = strrep(code,'CFG.block2.exclude_inactive_flag = false;', ...
     sprintf('CFG.block2.exclude_inactive_flag = logical(%d);',enabled));
 code = strrep(code,'CFG.block2.activity_file = '''';', ...
     sprintf('CFG.block2.activity_file = ''%s'';',fixture.activity_file));
+code = strrep(code,'CFG.block2.activity_policy = ''reviewed'';', ...
+    sprintf('CFG.block2.activity_policy = ''%s'';',activity_policy));
+code = strrep(code,'CFG.common.save_timeseries_flag = true;', ...
+    sprintf('CFG.common.save_timeseries_flag = logical(%d);',save_timeseries));
 code = strrep(code,'CFG.block2.orchestra_modes = ["playing" "silent"];', ...
     sprintf('CFG.block2.orchestra_modes = [%s];',join('"'+modes+'"',' ')));
 code = strrep(code,'CFG.block2.playing_threshold = .20;', ...
