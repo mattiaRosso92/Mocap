@@ -25,6 +25,80 @@ The default input root is `concertproject_kiersten/data` alongside the script.
 If the handover is renamed `_Kiersten`, update `CFG.common.data_path`. Both
 handover names and the generated `FREQNESS_Output` directory are gitignored.
 
+## Corrected v2 delivery (4 December 2026)
+
+`concertproject_kiersten_v2` replaces the old letter clips with numbered score
+sections. PK approved the corrected section audio on 3 December and the
+completed delivery on 4 December. The eight supplied email screenshots are
+archived under its ignored `documentation/emails_2026-12-02_to_04` directory.
+
+| Input | Previous delivery | V2 audit |
+| --- | --- | --- |
+| Full motion | 27 CSVs | All 27 byte-identical to the previous delivery |
+| Full audio | None | 27 WAVs |
+| Section motion/audio | 351 letter CSV/WAV pairs | 331 score-section CSV/WAV pairs; 332 expected from the supplied recordings and PK tables |
+| Motion correspondence | Letter manifests | Every supplied section is an exact slice of its full CSV; original frame indices preserved |
+| Audio correspondence | Superseded clips | Every supplied section WAV is an exact PCM excerpt of its v2 full WAV; none is byte-identical to an old WAV |
+| Annotations | Separate `Sections_annotations` folder | None delivered inside v2; existing tables/report and provisional labels copied with SHA-256 provenance |
+
+**This is not yet a scientifically verified full-rerun package.** Giant D2/R2
+S01 has neither a section CSV nor a WAV. At the configured 25 Hz, the median
+absolute section motion/audio duration difference is 6.860 s. At a diagnostic
+30 Hz it is 0.023 s, with 223/331 pairs within 50 ms, but discrepancies up to
+4.210 s remain. For example, Barber concert S01 has 1,317 frames and 43.9 s
+of audio (52.68 s at 25 Hz; 43.9 s at 30 Hz). Rossini D2/R1 S02 has 2,317
+frames and 73.024 s of audio (77.233 s even at 30 Hz). These observations
+require confirmation of the effective trajectory rate and recording-specific
+alignment; **25 Hz is retained, and no new time warp is inferred**. Confirm
+that the existing activity tables apply to these delivered sections and
+review the track-to-score-part mapping before Playing/Silent runs.
+
+`prepare_orchestra_v2.py` validates finite XY data, frame continuity, track
+order, non-overlapping exact full-motion slices, section IDs and WAV headers.
+It builds the existing MATLAB folder layout inside v2 using relative links
+to the supplied files, without duplicating or changing waveforms/trajectories:
+
+```bash
+python3 prepare_orchestra_v2.py  # Requires numpy and pandas.
+```
+
+The generated `data` contains full-motion links, section CSV/WAV links and
+27 manifests with explicit `score_section` values from the delivered Sxx
+folders. Manifest row bounds are zero-based start / exclusive end, derived
+solely from motion frame IDs. The missing S01 has an explicit missing row
+and no invented samples or audio. `annotations` contains the existing PK
+documents and provisional labels; `documentation/input_readiness.json`
+records hashes, source provenance and remaining blockers. Identical reruns
+preserve outputs; changed generated files require explicit `--overwrite`.
+The pre-adapter comparison artifacts are archived in
+`documentation/source_audit_2026-12-04`.
+
+To inspect the prepared tempo catalog **without running MIR**, use:
+
+```matlab
+path_v2 = fullfile(pwd,'concertproject_kiersten_v2');
+orchestra_tempo_overrides = struct;
+orchestra_tempo_overrides.data_path = fullfile(path_v2,'data','segment-piece-data-fixed-despiked');
+orchestra_tempo_overrides.annotations_file = fullfile(path_v2,'annotations','tidy_subgroups.csv');
+orchestra_tempo_overrides.output_path = fullfile(pwd,'FREQNESS_Output','V2','04_Tempo');
+orchestra_tempo_overrides.run_flag = false;
+FREQNESS_Orchestra_Tempo
+```
+
+After resolving timing, point Main's Block 0 `CFG.common.data_path` at
+`path_v2/data` and use a separate `FREQNESS_Output/V2` output root. Source
+paths/defaults remain on the historical delivery until that decision. Audio
+candidate estimation can be run independently by enabling its `run_flag`;
+candidate estimation does not approve the musical beat or motion alignment.
+
+Validation for this integration passed **32 MATLAB tests and 29 Python tests**.
+MATLAB matched all 332 manifest section IDs to PK priors, with only the ten
+Rossini Concert-2 rows receiving the wider bounds. A reduced two-WAV S03
+smoke run (8 s windows, 8 s hop) returned whole-interval candidates near
+185.12 and 149.87 BPM for Concert 1 and 2, respectively. Both remain
+unaccepted; this verifies execution, not musical beat accuracy. No full v2
+motion or tempo production run has been performed.
+
 ## Scientific settings and data contract
 
 - **Sampling rate: 25 Hz**, confirmed by the user on 28 November 2026.
@@ -149,7 +223,7 @@ Each denominator, raw magnitude, normalized display value and all-zero flag
 is saved. Zero patterns remain finite and zero. These maps show relative
 spatial distributions, not comparable absolute movement amplitudes across
 recordings. Z remains an unmeasured placeholder. Track IDs remain unchanged;
-production activity exclusions await corrected section annotations and mapping.
+production activity exclusions await annotation applicability and track-mapping review.
 
 `CFG.block3.matrix_labels_flag=true` adds provisional labels to activation
 matrices, using `orchestra_provisional_labels.csv`. Its 64 instrument/member
@@ -221,15 +295,16 @@ are separate choices; provisional results never become reviewed by displaying th
 
 `FREQNESS_Orchestra_Tempo.m` is a separate, chronological audio-analysis
 stage for WAV segments. **The default search now uses Peter Keller's
-section-specific annotated tempo ±15%.** It does not create segment boundaries
+section-specific annotated tempo ±15%, with the explicit Rossini Concert 2
+exception below.** It does not create segment boundaries
 or alter motion data. The segment key remains piece, recording, manifest
 index and label; an additional explicit `score_section` column in each
 `segments_manifest.csv` identifies PK's `SectionNr` for that WAV.
 
 PK's 30 November clarification confirms that the old **letter** intervals
 can cross structural and tempo changes. They must not be treated as his
-musically homogeneous **section** intervals. New movement segmentation and
-matching section WAVs are awaited from Kiersten. The original email is saved
+musically homogeneous **section** intervals. Numbered score sections and
+matching WAVs have now arrived in v2; timing caveats are listed above. The original email is saved
 in the ignored `Sections_annotations/Screenshot 2026-11-30 at 16.11.28.png`.
 Existing gallery outputs remain exploratory results from the old segmentation.
 
@@ -243,7 +318,17 @@ PK's annotations come from score markings or approximate concert-video
 tapping; they are priors at the annotated beat unit, not measured tempos
 for every rehearsal.
 
-Use these settings when the new, explicitly mapped manifests and WAVs arrive:
+PK's 3 December, 19:20 email identifies **Rossini Concert 2 as a deliberately
+slower performance**, while his table describes the conventional Concert 1.
+`CFG.recording_tempo_overrides` therefore widens only the exact recording
+`sivigliafullconcert-2_swapfixed_intervalfixed` to an initial **±25%** of each
+section's annotated BPM. This tolerance is an analysis choice, not a value
+supplied by PK or a measured Concert-2 tempo. It remains configurable, can
+be disabled with `[]`, and does not affect Concert 1 or global-bound runs.
+Each observation records its actual tolerance, condition, source and bounds;
+these settings separate caches. The musical beat still requires review.
+
+Use these settings with explicit score-section manifests and WAVs:
 
 ```matlab
 orchestra_tempo_overrides = struct;
@@ -347,10 +432,9 @@ tests covering the review packet and results explorer. Tests cover the default
 margin, zero-margin MIR equivalence, cache separation, original WAV timestamps,
 edge-only energy, invalid settings and short/empty usable intervals.
 
-The local `concertproject_kiersten_v2/` delivery is now present and gitignored:
-27 full-piece and 331 section audio/movement pairs. Its section identities,
-timing and annotations have not yet been validated or imported into the
-pipeline's manifests. The existing configured data path remains unchanged.
+The v2 input audit and adapter described above now supersede the delivery's
+initial inventory-only status. The existing configured data path remains
+unchanged while motion timing and activity assignments are resolved.
 
 The 30 November annotated-bound implementation passed 27 MATLAB tests
 (estimation, review and normalized-core integration) and seven Python packet
@@ -359,7 +443,7 @@ tests. With deliberately offset annotation priors, actual MIR recovered
 windows. Tests also cover absent/conflicting mappings, boundary and missing
 peaks, cache separation and preserved provenance. Both PK annotation tables
 agree on all 67 section BPMs. This validates implementation, not orchestral
-tempo accuracy; the replacement section WAVs are still outstanding.
+tempo accuracy; at that time, replacement section WAVs were still outstanding.
 
 This supersedes the failed tracked path: on a known 120-BPM pulse, the pinned
 MIR implementation returned 129.737 BPM after tracking and exposed short
@@ -707,11 +791,10 @@ metadata, legacy catalogs, and provisional beat normalization. No toolbox source
 changed. The updated measured-data explorer retains all 9,118 previous figures
 across eight configurations; thresholded production results remain pending.
 
-**Production activity assignment is pending.** `Sections_annotations` contains
-playing proportions for Peter's score sections, not their correspondence to
-the movement sample windows. The read-only audit found no ELAN file or crosswalk:
+**Production activity assignment is pending.** The historical audit found
+that the old letter clips could not be joined to PK's score-section tables:
 
-| Piece | Existing movement segments per recording | Peter's score sections |
+| Piece | Historical letter segments per recording | Peter's score sections |
 | --- | ---: | ---: |
 | Carmen / Bizet | 16 | 9 |
 | Giant / Saeverud | 15 | 14 |
@@ -720,11 +803,12 @@ the movement sample windows. The read-only audit found no ELAN file or crosswalk
 | Strings / Barber | 7 | 10 |
 
 `Prop=0` supports inactivity throughout the annotated score section; a partial
-bar proportion does not locate its rests. Section numbers cannot be joined
-directly to movement-segment indices. An ELAN section-tier crosswalk or a
-reviewed per-movement-window proportion catalog is needed for production. Corrected
-PK annotations and Kiersten's replacement section boundaries/WAVs are still awaited;
-no production thresholded Playing/Silent analysis has been run.
+bar proportion does not locate its rests. Old letter indices cannot serve as
+score-section IDs. V2 now supplies explicit S-numbered sections and exact
+motion sample windows; its new manifests record those IDs directly. Confirm
+that PK's existing tables apply to this delivery and resolve the timing
+discrepancies before producing the reviewed activity catalog. No production
+thresholded Playing/Silent analysis has been run.
 Violin A/B, some doubled winds/brass and generic percussion labels also need
 explicit score-part correspondence; recording identities remain provisional.
 
@@ -787,21 +871,21 @@ the unchanged 2-BPM tolerance using the same broad search bounds. Then inspect
 representative real audio against independent human beat references before
 reviewed acceptance. The explicitly provisional policy may cover the remaining
 segments while retaining all unverified flags. Automatic acceptance is unavailable.
-New score-section mapping and verification of provisional musician labels
-remain deferred. The marker-replacement feature is available, but production
-not-playing exclusions await the required activity mapping.
+V2 now has explicit delivered score-section IDs and exact continuous-motion
+sample bounds. Their audio alignment and provisional musician labels remain
+unverified. Production exclusions await the reviewed activity mapping.
 
 ## Implementation status (updated 4 December 2026)
 
 | Task | Status | Criticality or follow-up |
 | --- | --- | --- |
-| 1 — Sampling rate | Implemented: 25 Hz, user-confirmed | Independent camera metadata and audio/frame alignment remain unresolved. |
+| 1 — Sampling rate | Implemented: 25 Hz, user-confirmed; **reopened by v2 timing audit** | Section frame counts/WAV durations cluster near 30 Hz, with further mismatches. Confirm the effective trajectory clock and recording-specific alignment before rerunning motion analyses. No sampling setting changed. |
 | 2 — Filter comparison | Complete: physical/legacy and continuous/cropped selectors | Each calibration has 27 shared full-piece Hz results and 351 segments per filtering context and frequency reference (Hz or provisional beat). Continuous filtering is the default. One supplied Giant D2/R2 Start segment remains missing. The earlier cropped legacy spectra reproduce the archive exactly. |
-| 3 — Segment tempo | **PK section-tempo ±15% MIR bounds and configurable 50 ms WAV-edge exclusion implemented; v2 delivery awaiting validation/import.** The previous provisional normalized explorer remains available. | **The old letter intervals can contain tempo/structural changes and must be superseded.** New manifests need explicit `score_section` IDs; no assignment by index/label. Beat-unit interpretation, bounds adequacy, sensitivity to edge exclusion, stability and WAV-to-motion alignment still need verification. The 351 old broad-search candidates remain unaccepted and are not recomputed or relabelled. |
+| 3 — Segment tempo | **V2 manifests prepared; PK priors ±15%, initial Rossini Concert-2 ±25% exception and 50 ms edge exclusion implemented.** | 331 available score WAVs; Giant D2/R2 S01 missing. PK approved corrected audio; no revised annotation tables were delivered. Beat unit, bounds adequacy, stability and audio/motion correspondence still need review. Old 351 candidates/gallery remain historical and unaccepted. |
 | 4 — Spatial displays | Complete: both calibrations, segment contexts and frequency references exported | Absolute coordinates and XY norms retain signed cores and record their display denominators; patterns use each observation's empirical leading-component maximum. |
 | 5 — Musician labels | Complete: 2,862 provisional labelled matrices across full pieces and all segment configurations | Uses the named Carmen demo's numeric-ID assignments, retaining Track_ID beside each label. **Peter Keller must double-check by visual inspection**: recording-specific correspondence is unverified and historical violin assignments differ. |
-| 6 — Annotation-based weighting/masking of non-playing musicians | **Playing/Silent complementary section analyses implemented with configurable 20% threshold and explorer selector; production rerun pending.** | PK's current proportions measure bars played. Playing retains ≥20%, Silent retains <20%; excluded markers receive tiny independent noise. Await corrected PK annotations, validation of v2 section boundaries and reviewed track/score-part mappings. Current production figures remain unmasked. |
-| 3+6 — Section/tempo/weighting integration | V2 delivery present; validation/import pending | Use the same explicit PK section ID for new WAV tempo priors, continuous-motion covariance windows and Playing/Silent proportion annotations. Verify recording-specific sample/time correspondence; old letter indices are not a crosswalk. |
+| 6 — Annotation-based weighting/masking of non-playing musicians | **Playing/Silent complementary section analyses implemented with configurable 20% threshold; production rerun pending.** | Playing retains ≥20% of bars played; Silent retains <20%. Confirm existing PK tables apply to v2 and review track/score-part assignments, including conductor/doubled parts. No activity catalog was fabricated. Current production figures remain unmasked. |
+| 3+6 — Section/tempo/weighting integration | V2 input layout, copied annotations and explicit score IDs prepared | All 331 motion sections match full-recording slices. A complete verified rerun still needs timing resolution, the missing pair and reviewed activity mapping. Exact audio slicing does not prove audio/motion alignment. |
 
 The November 29 provisional production run completed **1,404 new segment cores**: 351
 segments under both calibrations and both filtering contexts. The explorer

@@ -449,6 +449,47 @@ overrides.annotations_file = fullfile(fixture.root,'missing_annotations.csv');
 verifyError(testCase,@() execute_tempo(testCase,overrides),'OrchestraTempo:MissingAnnotations');
 end
 
+function testRossiniSlowConcertUsesOnlyItsExplicitWiderPrior(testCase)
+fixture = make_tempo_fixture();
+cleanup = onCleanup(@() rmdir(fixture.root,'s'));
+recordings = ["sivigliafullconcert-1_swapfixed_intervalfixed" ...
+    "sivigliafullconcert-2_swapfixed_intervalfixed"];
+manifest = readtable(fullfile(fixture.recording_folder,'segments_manifest.csv'),'TextType','string');
+manifest = manifest(4,:); % Known 120-BPM WAV; deliberately higher score prior.
+manifest.score_section = 1;
+writetable(manifest,fullfile(fixture.recording_folder,'segments_manifest.csv'));
+for recordingi = 1:2
+    target = fullfile(fixture.data_path,'Siviglia',recordings(recordingi));
+    mkdir(fileparts(target));
+    copyfile(fixture.recording_folder,target);
+end
+priors = table(["Bizet";"Rossini"],[1;1],[150;150], ...
+    'VariableNames',{'Piece','SectionNr','TempoBPM'});
+writetable(priors,fixture.annotations_file);
+overrides = fixture_overrides(fixture);
+overrides.bounds_policy = 'score_section';
+overrides.pieces = ["carmen" "siviglia"];
+overrides.recordings = strings(0,1);
+state = execute_tempo(testCase,overrides);
+slow = state.TEMPO([state.TEMPO.recording] == recordings(2));
+standard = state.TEMPO([state.TEMPO.recording] ~= recordings(2));
+verifyEqual(testCase,slow.bounds_bpm,150*[.75 1.25]);
+verifyEqual(testCase,slow.recording_tempo_condition,"deliberately_slower");
+verifyTrue(testCase,contains(slow.recording_tempo_override_source,'PK email 2026-12-03'));
+verifyLessThanOrEqual(testCase,min(abs(slow.whole_candidate_bpm-120),[],'omitnan'),2);
+for rowi = 1:numel(standard)
+    verifyEqual(testCase,standard(rowi).bounds_bpm,150*[.85 1.15]);
+    verifyEqual(testCase,standard(rowi).recording_tempo_condition,"standard_prior");
+end
+verifyFalse(testCase,any([state.TEMPO.eligible_flag]));
+overrides.recording_tempo_overrides = [];
+disabled = execute_tempo(testCase,overrides);
+slow_disabled = disabled.TEMPO([disabled.TEMPO.recording] == recordings(2));
+verifyEqual(testCase,slow_disabled.bounds_bpm,150*[.85 1.15]);
+verifyNotEqual(testCase,slow.cache_file,slow_disabled.cache_file);
+verifyTrue(testCase,isfile(slow.cache_file));
+end
+
 function state = execute_tempo(testCase,overrides)
 pipeline_file = testCase.TestData.pipeline_file;
 orchestra_tempo_overrides = overrides; %#ok<NASGU>
