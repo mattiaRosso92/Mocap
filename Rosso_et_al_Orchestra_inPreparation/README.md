@@ -132,8 +132,9 @@ its current completion and review status are recorded in the progress table.
   matched historical-width comparison. Each calibration is a separate core
   analysis using the current toolbox; selecting a gallery option never
   relabels an estimate from the other calibration.
-- **Regularisation: 0.01.** Four components retain spatial patterns,
-  eigenvectors, and time series. The complete normalized eigenspectrum is
+- **Regularisation: 0.01.** Four components retain spatial patterns and
+  eigenvectors; projected time series are optional when saving compact cores.
+  The complete normalized eigenspectrum is
   retained independently of that component count. Component landscapes show
   only the leading component; H2 uses the complete eigenspectrum. The longest supplied recording needs approximately 103 MiB for
   its four-component time series alone. Observations run sequentially.
@@ -156,9 +157,9 @@ its current completion and review status are recorded in the progress table.
   Score-section labels are imported explicitly as text, preserving mixed
   labels such as `Start`, `5`, and `10` without numeric coercion.
 
-This pipeline estimates the whole available ensemble within each recording
-or musical-section covariance window. Instrument-group estimation,
-aggregation across recordings and statistical tests are not part of these blocks.
+This pipeline estimates the selected ensemble within each recording or
+musical-section covariance window. It displays session comparisons but does
+not pool recordings into one GED or perform inferential statistical tests.
 
 ## Selection, saving, and resuming
 
@@ -169,7 +170,7 @@ selects manifest labels. Empty recording/section lists mean all.
 Outputs are stored under:
 
 ```text
-FREQNESS_Output/<legacy|physical>_<filter>/<rate_grid_settings_signature>/
+FREQNESS_Output/V2/<legacy|physical>_<filter>/<rate_grid_settings_signature>/
   01_Core_FullPiece/<piece>/GED_<recording>.mat
   02_Core_SegmentPiece/<piece>/<recording>/GED_<section>.mat
   03_Visualization/leading_H2_empirical_peak_magnitude/<full_piece|segment_piece>/...
@@ -180,7 +181,8 @@ component counts, regularisation, calibration, coordinate policy, timing
 provenance, and SHA-256 hashes of the estimator and selected width helper. Each
 core contains `GED`, `analysis_info`, `CFG`, `frex`, `srate`, `marklabels`, and
 `marker_position`. `GED` preserves eigenvalues, retained eigenvectors, signed
-patterns, time series, and toolbox metadata. `marker_position` retains only
+patterns, and toolbox metadata; compact cores explicitly omit time series.
+`marker_position` retains only
 the first coordinate frame for static visualization, avoiding a duplicate
 copy of the complete input trajectories.
 
@@ -221,8 +223,8 @@ without loading unused time series or requiring source CSVs.
   (nats). ED is also retained. Lower H2 means a more concentrated spectrum;
   raw H2 depends on channel count, which varies across some recordings.
 - **Temporal colors:** red to light blue across numeric day/rehearsal order,
-  with concerts last and purple (Concert 2 dashed). Musical segments follow
-  their manifest indices, with red first and light blue last. Missing
+  with concerts last and purple (Concert 2 dashed). Individual musical
+  segments use a separate green-to-gold palette in manifest order. Missing
   segments are omitted, without substituting an estimate or renumbering.
 - **Empirical-peak patterns:** both overhead views and labelled activation
   matrices show component 1 at its highest stored value on the analyzed
@@ -245,7 +247,8 @@ Each denominator, raw magnitude, normalized display value and all-zero flag
 is saved. Zero patterns remain finite and zero. These maps show relative
 spatial distributions, not comparable absolute movement amplitudes across
 recordings. Z remains an unmeasured placeholder. Track IDs remain unchanged;
-production activity exclusions await annotation applicability and track-mapping review.
+reviewed activity exclusions await annotation applicability and track-mapping
+review; the authorized provisional exclusions retain these warnings.
 
 `CFG.block3.matrix_labels_flag=true` adds provisional labels to activation
 matrices, using `orchestra_provisional_labels.csv`. Its 64 instrument/member
@@ -282,10 +285,10 @@ Build the app/offline gallery directly from these MATLAB catalogs:
 
 ```sh
 python3 build_orchestra_report.py \
-  --visualization-path "FREQNESS_Output/physical_logarithmic/<settings>/03_Visualization/leading_H2_empirical_peak_magnitude" \
-  --visualization-path "FREQNESS_Output/legacy_logarithmic/<settings>/03_Visualization/leading_H2_empirical_peak_magnitude" \
-  --visualization-path "FREQNESS_Output/physical_logarithmic/<continuous-settings>/03_Visualization/leading_H2_empirical_peak_magnitude" \
-  --visualization-path "FREQNESS_Output/legacy_logarithmic/<continuous-settings>/03_Visualization/leading_H2_empirical_peak_magnitude" \
+  --visualization-path "FREQNESS_Output/V2/physical_logarithmic/<settings>/03_Visualization/leading_H2_empirical_peak_magnitude" \
+  --visualization-path "FREQNESS_Output/V2/legacy_logarithmic/<settings>/03_Visualization/leading_H2_empirical_peak_magnitude" \
+  --visualization-path "FREQNESS_Output/V2/physical_logarithmic/<continuous-settings>/03_Visualization/leading_H2_empirical_peak_magnitude" \
+  --visualization-path "FREQNESS_Output/V2/legacy_logarithmic/<continuous-settings>/03_Visualization/leading_H2_empirical_peak_magnitude" \
   --output-path "FREQNESS_Output/report"
 ```
 
@@ -328,9 +331,11 @@ can cross structural and tempo changes. They must not be treated as his
 musically homogeneous **section** intervals. Numbered score sections and
 matching WAVs have now arrived in v2; timing caveats are listed above. The original email is saved
 in the ignored `Sections_annotations/Screenshot 2026-11-30 at 16.11.28.png`.
-Existing gallery outputs remain exploratory results from the old segmentation.
+Historical galleries retain the old segmentation; the v2 gallery uses the
+delivered S-numbered sections with unresolved timing explicitly flagged.
 
-The prior is read from `Sections_annotations/tidy_subgroups.csv`
+The prior is read from `concertproject_kiersten_v2/annotations/tidy_subgroups.csv`,
+copied with provenance from `Sections_annotations/tidy_subgroups.csv`
 (`Piece`, `SectionNr`, `TempoBPM`). The composer-to-dataset mapping is
 Bizet → Carmen, Saeverud → Giant, Tchaikovsky → Juliet, Rossini → Siviglia,
 and Barber → Strings. Repeated instrument-group rows must agree on BPM.
@@ -446,7 +451,8 @@ estimates remained within 2 BPM of truth. Four of 57 real-audio comparisons
 changed by more than 2 BPM, so candidate competition and manual beat review
 remain essential. Those old-letter WAV comparisons used identical broad
 bounds because their corrected PK section mapping is still unavailable.
-This feature does not rerun or relabel the existing production candidates.
+The v2 production run applies this edge policy to the corrected WAVs; it
+does not relabel the historical production candidates.
 
 The 4 December implementation passed 38 MATLAB tests covering estimation,
 human-review provenance and beat-normalized motion integration, plus 23 Python
@@ -454,9 +460,9 @@ tests covering the review packet and results explorer. Tests cover the default
 margin, zero-margin MIR equivalence, cache separation, original WAV timestamps,
 edge-only energy, invalid settings and short/empty usable intervals.
 
-The v2 input audit and adapter described above now supersede the delivery's
-initial inventory-only status. The existing configured data path remains
-unchanged while motion timing and activity assignments are resolved.
+The v2 input audit and adapter described above supersede the delivery's
+initial inventory-only status. Main and Tempo now default to v2 inputs;
+motion timing and activity assignments remain explicitly provisional.
 
 The 30 November annotated-bound implementation passed 27 MATLAB tests
 (estimation, review and normalized-core integration) and seven Python packet
@@ -537,8 +543,8 @@ CFG.block3.stages = "segment_piece";
 Each segment is estimated on `frex=beat_hz*beat_ratios`, in physical Hz.
 `GED.frex` retains Hz; `GED.frex_norm=GED.frex/GED.beat_frex` records the
 dimensionless frequency/beat ratio. This follows the Dance study's
-trial-specific frequency construction. The shared ratio grid is 1/8 to 2
-beats rather than extending to 4: fast score tempos would otherwise exceed
+trial-specific frequency construction. The shared ratio grid spans 1/8 to 2
+times the beat frequency rather than extending to 4: fast score tempos would otherwise exceed
 the 12.5-Hz Nyquist limit. Any segment whose complete configured grid reaches
 Nyquist is held for review; bins are never silently clipped. These are new
 core analyses, not relabelled existing 96-bin Hz spectra.
@@ -615,8 +621,8 @@ D1/R2 remain separate, as do Concert 1 and Concert 2. Sessions follow the same
 temporal order and red-to-light-blue rehearsal / purple concert palette as
 full pieces; Concert 2 is dashed. Counts in the legend describe the available
 segments, not an identical matched set across recordings. In particular,
-Giant D2/R2 lacks its Start segment. H2 is the mean of individual entropies,
-not the entropy of pooled eigenvalues. Support markers on means indicate that
+Giant D2/R2 lacks S01 in v2 (Start in the old delivery). H2 is the mean of
+individual entropies, not the entropy of pooled eigenvalues. Support markers on means indicate that
 at least one contributing segment is flagged; those bins are still included.
 
 The Segments explorer opens on **Session averages**. **Individual segments**
@@ -687,10 +693,12 @@ segment provenance are checked again when reusing a core; changed context
 cannot silently reuse an old estimate. A missing supplied segment stays
 missing even if the corresponding full-record rows exist.
 
-The full recording and XYZ adapter are loaded once per recording. Every core
-retains the toolbox's full-record projected time series; these require about
-14.69 GiB per calibration before compression, versus 1.03 GiB for cropped
-sections. Nothing is truncated after estimation. Core metadata record full
+The full recording and XYZ adapter are loaded once per recording. By default,
+cores retain the toolbox's full-record projected time series; these require
+about 14.69 GiB per calibration before compression for the historical letter
+dataset, versus 1.03 GiB for cropped sections. The authorized compact v2 run
+omits these projections only when saving, after unchanged estimation and
+validation. Core metadata record full
 input counts, section bounds, covariance sample indices/counts, exclusion
 indices and source hashes. Published `npnts` still describes the section,
 with separate covariance and filter-context counts. Overhead coordinates
@@ -869,12 +877,12 @@ views, and for the separate measured-data report retaining all 9,038 figures.
 Only the existing estimator changed among 36 tracked toolbox source files;
 30,805 earlier output files retained their sizes and modification times.
 
-The real-data missing-mapping audit produced **351 `activity_review` rows,
-one missing-source row and zero saved activity-replaced cores**. No scientific
-activity assignments were invented. Validation artifacts are in the ignored
+The historical 30 November missing-mapping audit produced **351 `activity_review`
+rows, one missing-source row and zero saved activity-replaced cores**. No
+scientific activity assignments were invented in that audit. Artifacts are in the ignored
 `FREQNESS_Output/_Run_2026-11-30_bad_markers` directory; its synthetic examples
-are explicitly labelled and are not orchestra findings. No full production
-replacement run has been performed.
+are explicitly labelled and are not orchestra findings. The separately
+authorized provisional v2 production run is documented below.
 
 
 ## Validation
@@ -922,17 +930,17 @@ sample bounds. Their audio alignment and provisional musician labels remain
 unverified. Reviewed exclusions await the confirmed activity mapping;
 exploratory exclusions require the explicit provisional policy described above.
 
-## Implementation status (updated 4 December 2026)
+## Implementation status (updated 5 December 2026)
 
 | Task | Status | Criticality or follow-up |
 | --- | --- | --- |
 | 1 — Sampling rate | 25 Hz retained by explicit user authorization; timing remains provisional | V2 frame/WAV durations cluster near 30 Hz, with additional discrepancies. PK/Kiersten must confirm the effective trajectory rate and recording-specific alignment. No resampling or time warp applied. |
-| 2 — Filter comparison | Physical/legacy and continuous/cropped selectors implemented; compact v2 production rerun in progress | Separate Measured, Playing and Silent results are being produced in Hz and provisional beat units. Full pieces remain shared Hz estimates. Continuous filtering remains the default. |
+| 2 — Filter comparison | Complete: all requested v2 cores audited and 24 section configurations exported | Separate Measured, Playing and Silent results in Hz and provisional frequency/beat units, under physical/legacy filters and continuous/cropped contexts. Full pieces remain shared Hz estimates. Continuous filtering remains the default. |
 | 3 — Segment tempo | MIR completed on all 331 supplied v2 WAVs; 291 candidates eligible for provisional normalization | 39 have no whole-WAV peak, one raw estimate lies outside its requested bounds, and Giant D2/R2 S01 is missing. PK priors ±15%, initial Rossini Concert-2 ±25% exception and 50 ms audio-edge exclusion. All candidates remain unaccepted; review beat unit, stability, bounds adequacy and alignment. |
-| 4 — Spatial displays | Implemented and real-v2 smoke checked; production exports in progress | Absolute coordinates and XY magnitudes retain signed cores, record display scaling and use each observation's empirical leading-component maximum. |
+| 4 — Spatial displays | Complete: v2 exports and representative visual checks passed | Absolute coordinates and XY magnitudes retain signed cores, record display scaling and use each observation's empirical leading-component maximum. Boundary maxima remain flagged. |
 | 5 — Musician labels | Provisional labels retained in v2 displays | **PK must double-check identities by visual inspection**, especially recording-specific correspondence and historical violin conflicts. Labels are not verified score-part assignments. |
-| 6 — Annotation-based masking of non-playing musicians | Complementary Playing/Silent runs implemented and smoke checked; provisional production in progress | Playing retains ≥20% of annotated bars, Silent <20%. User-approved assumptions: subgroup means for ambiguous parts, Violin A/B = 1/2, conductor active, score-absent groups inactive. PK must review. Of 331 supplied sections, 269 have nonempty Silent groups; 62 correctly yield no Silent GED. |
-| 6+3 — Section/tempo/mask integration | Corrected S-numbered manifests join both tempo priors and provisional activity; production in progress | Every supplied motion section exactly matches its full-recording slice. Exact audio slicing does not prove audio/motion alignment. Confirm existing PK tables apply to v2 and supply Giant D2/R2 S01. |
+| 6 — Annotation-based masking of non-playing musicians | All complementary Playing/Silent cores computed and audited; assignments remain provisional | Playing retains ≥20% of annotated bars, Silent <20%. User-approved assumptions: subgroup means for ambiguous parts, Violin A/B = 1/2, conductor active, score-absent groups inactive. PK must review. Of 331 supplied sections, 269 have nonempty Silent groups; 62 correctly yield no Silent GED. |
+| 6+3 — Section/tempo/mask integration | Corrected S-numbered manifests join tempo priors, continuous-motion windows and provisional activity; numerical rerun complete | Every supplied motion section exactly matches its full-recording slice. Exact audio slicing does not prove audio/motion alignment. Confirm existing PK tables apply to v2 and supply Giant D2/R2 S01. |
 
 The 4 December implementation passed **50 MATLAB pipeline tests** and all
 **30 Python tests**. A final provisional-provenance assertion passed separately;
@@ -948,9 +956,40 @@ Compact-storage regression tests verified exact equality of every GED field
 other than the deliberately omitted projections and the added storage marker.
 No toolbox functions were changed.
 
-The run artifacts, compact-core audit, report validation and final explorer
-are routed under `FREQNESS_Output/_Run_2026-12-04_v2_provisional`.
-Production completion counts will be recorded after the queues finish.
+The numerical rerun completed **7,030 compact cores** (5.98 GiB): 54 full-piece
+and 6,976 section estimates. Sections comprise 2,488 Measured, 2,488 Playing
+and 2,000 Silent estimates across both calibrations, both filtering contexts
+and both frequency references. The full audit passed dimensions, finite
+values, eigenvalue ordering/normalization, complementary masks, storage and
+provisional tempo provenance. Full-piece component-1/H2 outputs agree with
+the preserved v1 reference within `9.12e-11` (tolerance `1e-8`).
+
+**Coverage is unequal:** Hz uses 331 Measured/Playing and 269 nonempty Silent
+sections per configuration; provisional beat analyses use 291 and 231,
+respectively. Changes in their equal-weight means can reflect different
+section coverage as well as frequency normalization. No missing estimate is
+imputed. Carmen has particularly limited normalized coverage: only 17 of its
+36 supplied sections have usable provisional candidates; 19 lack a whole-WAV
+peak within the requested search. Playing/Silent contrasts also involve
+different retained populations; their H2 curves should not be read as a pure
+change in coordination.
+
+The explorer contains **22,646 selected MATLAB figures** across all 24 section
+configurations and both full-piece calibrations. Its validation checks every
+figure path and verifies 648 recording-overlay pairs and 120 session-comparison
+pairs against their individual segment values and equal-weight means; full
+pieces add ten overlay pairs. Browser checks passed all 24 configurations,
+both full-piece calibrations, all five figure types, piece/recording filters,
+image enlargement and normalized navigation defaults, with no console errors.
+Representative entropy, labelled-matrix and XY-magnitude PNGs were inspected.
+
+The run snapshots, `core_audit.json`, `browser_audit.json`, report validation
+and explorer are under `FREQNESS_Output/_Run_2026-12-04_v2_provisional`.
+Open its `report/index.html`, or serve `FREQNESS_Output` on localhost port 8766
+and visit `http://127.0.0.1:8766/_Run_2026-12-04_v2_provisional/report/index.html`.
+Segments open on physical filters, continuous context, provisional frequency/beat,
+Playing orchestra and session averages. No timing, beat or identity verification
+is inferred from successful execution or browser checks.
 
 The November 29 provisional production run completed **1,404 new segment cores**: 351
 segments under both calibrations and both filtering contexts. The historical explorer
