@@ -187,6 +187,13 @@ Version * Movement + (1 | Participant)`. Figures back-transform estimated
 marginal means to the prominence-ratio scale, where 1 denotes equal prominence
 at metric and nonmetric frequencies.
 
+The directional inverted-U hypothesis for Observation in Movement 2 uses
+the quadratic contrast `low - 2 × medium + high < 0` on model-estimated
+log prominence, averaged over Version. The four one-sided quadratic tests
+are Bonferroni-corrected across Meter only. The linear trend is outside this
+family. Raw and adjusted p-values are exported separately from the two-sided
+trend tables in `NetworkProminence/Complexity_InvertedU_Bonferroni.csv`.
+
 Significant omnibus Complexity x Version and Version x Movement terms are also
 followed by Holm-corrected contrasts averaged over factors not involved in the
 respective interaction.

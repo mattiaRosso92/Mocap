@@ -1048,6 +1048,36 @@ write_csv(
   file.path(prominence_output, "Complexity_Trends_Holm.csv")
 )
 
+# Directional inverted-U hypothesis for Observation, Movement 2. On the log
+# ratio scale the quadratic contrast is low - 2*medium + high; test it < 0.
+# The correction family contains the four meters, not the linear trend.
+inverted_u_tests <- as.data.frame(test(
+  contrast(prominence_emmeans, method = list(quadratic = c(1, -2, 1))),
+  side = "<", adjust = "none"
+)) %>%
+  filter(Instruction == "obs", Movement == "2")
+if (
+  !identical(sort(as.character(inverted_u_tests$Meter)),
+             names(configured_metric_levels)) ||
+  any(!is.finite(inverted_u_tests$p.value))
+) {
+  stop("The inverted-U test requires one estimable contrast per meter.")
+}
+inverted_u_tests <- inverted_u_tests %>%
+  mutate(
+    MeterLevel = unname(configured_metric_levels[as.character(Meter)]),
+    Alternative = "quadratic < 0",
+    PValueOneSided = p.value,
+    PValueBonferroniAcrossMeters = p.adjust(PValueOneSided, method = "bonferroni"),
+    SignificantBonferroniAcrossMeters = PValueBonferroniAcrossMeters < 0.05
+  ) %>%
+  select(-p.value) %>%
+  arrange(Meter)
+write_csv(
+  inverted_u_tests,
+  file.path(prominence_output, "Complexity_InvertedU_Bonferroni.csv")
+)
+
 # Follow up the omnibus Complexity x Version and Version x Movement terms
 # after averaging over factors that do not participate in those interactions.
 prominence_complexity_by_version <- emmeans(
@@ -1421,6 +1451,10 @@ run_configuration <- c(
   paste(
     "Prominence Complexity trends: linear and quadratic within Instruction x",
     "Movement x Meter"
+  ),
+  paste(
+    "Prominence inverted-U (Observation, Movement 2): one-sided negative",
+    "quadratic contrast, Bonferroni corrected across the four meters only"
   ),
   paste("Completed:", format(Sys.time(), "%Y-%m-%d %H:%M:%S %Z"))
 )
