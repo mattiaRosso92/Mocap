@@ -337,6 +337,24 @@ motion. Animation is controlled through `Patterns.animate`; marker colors
 remain participant-specific, while the static outputs use the visual language
 of the Dance reference study's Figure 2.
 
+The optional name-value argument `'animation_scale'` controls component
+displacements (default **1.25**). For example:
+
+```matlab
+figures = FREQNESS_Visualizer_Mocap(FREQ,[],Patterns,'animation_scale',1);
+```
+
+Animation requires the matched, unmodified `FREQ.evecs`, `FREQ.pats` and
+`FREQ.ts`. It divides each complete XYZ pattern `p` by `w'*p` before multiplying
+the centred component score, correcting the pattern's covariance gain and
+pattern-only sign flip. Scale 1 gives an unamplified component reconstruction;
+higher positive values illustrate the same mode with larger displacements.
+Linear components do not enforce rigid segment lengths. Shared equal-unit
+axes include both movements, and playback follows the decimated sampling rate.
+The original movement, score trace, static pattern maps, estimates and all
+downstream analyses are unaffected. Static plots still work without `evecs`.
+Do not overwrite stored patterns or scores with the animation-normalized values.
+
 ## External dependencies
 
 - `filterFGx.m` and the included FREQ-NESS helper

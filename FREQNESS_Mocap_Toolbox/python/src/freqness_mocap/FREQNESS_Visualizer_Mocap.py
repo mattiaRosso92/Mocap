@@ -28,7 +28,8 @@ def _draw_bones(ax, xyz, bones):
     return [ax.plot(*xyz[pair].T,color="k",linewidth=2.6)[0] for pair in bones]
 
 
-def FREQNESS_Visualizer_Mocap(FREQ, Landscape=None, Patterns=None, *, plot_all=False):
+def FREQNESS_Visualizer_Mocap(FREQ, Landscape=None, Patterns=None, *, plot_all=False,
+                             animation_scale=1.25):
     """Return named lists of figure handles: landscape, pattern_matrix, patterns, animation.
 
     Landscape requires frex/ncomps; optional sem/xlabel/title. Patterns requires
@@ -36,11 +37,19 @@ def FREQNESS_Visualizer_Mocap(FREQ, Landscape=None, Patterns=None, *, plot_all=F
     plot_matrix, frequency_unit, animate and animation_duration mirror MATLAB.
     Set animate explicitly for automation; omission retains MATLAB's prompt.
     Shared plotting grids only: align participant-specific grids explicitly.
+    animation_scale is a positive finite displacement gain (default 1.25; 1
+    is unamplified). Animation requires matching, unmodified FREQ.evecs/pats/ts.
+    It uses p/(w.T@p) for scale/sign-consistent backprojection. The gain affects
+    only the reconstructed movement, not score traces, static maps or inputs.
+    A linear component and its amplification do not enforce rigid link lengths.
     """
     import matplotlib.pyplot as plt
     from matplotlib.colors import ListedColormap, Normalize
     from matplotlib.cm import ScalarMappable
     logical(plot_all,"plot_all")
+    if np.asarray(animation_scale).dtype.kind == "b":
+        raise ValueError("animation_scale must be a positive finite numeric scalar")
+    animation_scale = scalar(animation_scale,"animation_scale")
     values = shaped(field(FREQ,"evals"),"FREQ.evals",3)
     frex = positive_vector(field(FREQ,"frex"),"FREQ.frex")
     if len(frex) != values.shape[1]:
@@ -153,20 +162,41 @@ def FREQNESS_Visualizer_Mocap(FREQ, Landscape=None, Patterns=None, *, plot_all=F
             raise ValueError("Velocity-derived components cannot be animated as positions")
         if len(idx)!=1 or empty(ts):
             raise ValueError("Animation requires FREQ.ts and exactly one selected frequency")
+        filters = field(FREQ,"evecs")
+        if empty(filters):
+            raise ValueError("Animation requires unmodified FREQ.evecs matching FREQ.pats")
+        filters = shaped(filters,"FREQ.evecs",4,finite=False)
+        if filters.shape != pats.shape:
+            raise ValueError("Animation requires FREQ.evecs with the same shape as FREQ.pats")
+        if ts.shape[0] != pats.shape[1] or ts.shape[2:] != pats.shape[2:]:
+            raise ValueError("Animation requires matching components, frequencies and participants in FREQ.ts")
         duration = field(Patterns,"animation_duration",np.inf)
         if not np.isscalar(duration) or np.isnan(duration) or duration <= 0:
             raise ValueError("Patterns.animation_duration must be positive")
-        figures.animation.append(_animate(marker,pats[:,:,idx[0],:],ts[:,:,idx[0],:],comp,srate,start,duration,bones,frex[idx[0]],unit))
+        figures.animation.append(_animate(marker,pats[:,:,idx[0],:],filters[:,:,idx[0],:],
+            ts[:,:,idx[0],:],comp,srate,start,duration,bones,frex[idx[0]],unit,animation_scale))
     return figures
 
 
-def _animate(marker,pats,ts,comp,srate,start,duration,bones,frex,unit):
+def _animate(marker,pats,filters,ts,comp,srate,start,duration,bones,frex,unit,animation_scale):
     import matplotlib.pyplot as plt
     from matplotlib.animation import FuncAnimation
     nsubs = marker.shape[2]
     ntime = min(marker.shape[1],ts.shape[1])
-    scores = 10*(ts[comp-1,:ntime,:]-np.nanmean(ts[comp-1,:ntime,:],axis=0))
-    reconstruction = pats[:,comp-1,None,:]*scores[None,:,:]+np.nanmean(marker[:,:ntime,:],axis=1,keepdims=True)
+    pattern = pats[:,comp-1,:]
+    spatial_filter = filters[:,comp-1,:]
+    selected_scores = ts[comp-1,:ntime,:]
+    if not all(np.isfinite(a).all() for a in (pattern,spatial_filter,selected_scores)):
+        raise ValueError("The selected animation scores, pattern and filter must be finite")
+    # p = sign_factor*S*w is a covariance-weighted map, not an inverse filter.
+    # Normalize the full XYZ vector so w.T@a = 1; the pattern-only sign cancels.
+    pattern_gain = np.sum(spatial_filter*pattern,axis=0)
+    tolerance = 100*np.finfo(float).eps*np.linalg.norm(spatial_filter,axis=0)*np.linalg.norm(pattern,axis=0)
+    if np.any(~np.isfinite(pattern_gain)) or np.any(abs(pattern_gain)<=tolerance):
+        raise ValueError("The selected pattern/filter pairing is zero or numerically unstable")
+    dual_pattern = pattern/pattern_gain[None,:]
+    scores = selected_scores-np.mean(selected_scores,axis=0)
+    reconstruction = animation_scale*dual_pattern[:,None,:]*scores[None,:,:]+np.nanmean(marker[:,:ntime,:],axis=1,keepdims=True)
     stride = 10+5*nsubs
     indices = np.arange(0,ntime,stride)
     time = np.arange(len(indices))/(srate/stride)
@@ -185,8 +215,9 @@ def _animate(marker,pats,ts,comp,srate,start,duration,bones,frex,unit):
             xyz = data[:,indices[first],subi].reshape(-1,3)
             artists.append(ax.scatter(*xyz.T,color=color,s=95,edgecolors="k",linewidths=.6))
             links.append(_draw_bones(ax,xyz,bones))
-    for ax,title in ((ax_comp,"Component backprojection"),(ax_raw,"Original movement")):
-        _skeleton_axes(ax,marker); ax.set_title(title,fontweight="bold")
+    axis_data = np.concatenate((marker[:,indices,:],reconstruction[:,indices,:]),axis=1)
+    for ax,title in ((ax_comp,f"Component backprojection (display scale {animation_scale:.3g}x)"),(ax_raw,"Original movement")):
+        _skeleton_axes(ax,axis_data); ax.set_title(title,fontweight="bold")
     ax_time.set(xlabel="Time (s)",ylabel="Component scores (a.u.)",title=f"Component #{comp} activation at {frex:.3g} {unit}")
     ax_time.legend(); style(ax_time)
     def update(frame):
@@ -199,5 +230,5 @@ def _animate(marker,pats,ts,comp,srate,start,duration,bones,frex,unit):
                     line.set_data_3d(*xyz[pair].T)
         return tuple(cursors+artists)
     update(first)
-    fig._freqness_animation = FuncAnimation(fig,update,frames=range(first,last),interval=30,repeat=False)
+    fig._freqness_animation = FuncAnimation(fig,update,frames=range(first,last),interval=1000*stride/srate,repeat=False)
     return fig
