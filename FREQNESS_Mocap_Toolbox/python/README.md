@@ -179,6 +179,20 @@ colours. Two-/three-participant phase-space plots and animations use
 use a coordinate-by-time heatmap. Plot changes never modify scientific arrays.
 Keep returned animation objects alive when using an interactive backend.
 
+`FREQNESS_Visualizer_Mocap(..., animation_scale=1.25)` controls reconstructed
+displacements only; **1.25 is the default**, and 1 is unamplified. Animation
+requires matched, unmodified `FREQ.evecs`, `FREQ.pats` and `FREQ.ts`. Each full
+XYZ pattern is divided by its dot product with the matching filter before
+backprojection, removing covariance gain and the pattern-only sign flip.
+The original movement, component-score trace, static maps and input arrays
+remain unchanged. Shared equal-unit bounds include both movements, and frame
+intervals follow the decimated sampling rate. A linear mode does not enforce
+rigid segment lengths. Do not write animation-normalized values into estimates.
+
+```python
+figures = FREQNESS_Visualizer_Mocap(freq, None, patterns, animation_scale=1)
+```
+
 Numerical quantities and plot meanings match MATLAB; rendering is not
 pixel-identical across backends. Phase-space time colours use jet in both;
 Python uses viridis in place of parula for distance and extended component palettes.

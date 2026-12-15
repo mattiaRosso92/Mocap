@@ -20,6 +20,8 @@ function figures = FREQNESS_Visualizer_Mocap(FREQ,Landscape,Patterns,varargin)
 %  - FREQ.pats  : spatial activation patterns
 %                [nChannels x nComponents x nFrex x (nParticipants)]
 %  - FREQ.ts    : component time series, required only for animation
+%  - FREQ.evecs : matching spatial filters, required only for animation.
+%                 Supply unmodified patterns, filters and component scores.
 %  - FREQ.method : optional GED/PCA provenance for landscape labels.
 %  - FREQ.kinematics : velocity outputs support static plots, not positional
 %                     animation (no implicit integration is performed).
@@ -51,6 +53,16 @@ function figures = FREQNESS_Visualizer_Mocap(FREQ,Landscape,Patterns,varargin)
 %  Optional name-value pair:
 %  - 'plot_all' : additionally plot every participant's landscape.
 %                 Default: false.
+%  - 'animation_scale' : positive finite displacement multiplier (default: 1.25).
+%                 Set 1 for the unamplified component reconstruction. This
+%                 affects only the animated component, not the original
+%                 movement, score trace, static patterns or saved estimates.
+%                 Pattern p is divided by w'*p before backprojection, giving
+%                 a scale/sign-consistent dual pattern for the matched filter.
+%                 Amplification illustrates a linear mode; rigid segment
+%                 lengths are not enforced.
+%
+%  Example: FREQNESS_Visualizer_Mocap(FREQ,[],Patterns,'animation_scale',1);
 %
 % ------------------------------------------------------------------------
 %  OUTPUT ARGUMENT:
@@ -75,9 +87,15 @@ if nargin < 3
     Patterns = [];
 end
 
-opts = struct('plot_all',false);
+opts = struct('plot_all',false,'animation_scale',1.25);
 opts = parse_name_value_pairs(opts,varargin{:});
 plot_all = opts.plot_all;
+animation_scale = opts.animation_scale;
+if ~isnumeric(animation_scale) || ~isreal(animation_scale) || ...
+        ~isscalar(animation_scale) || ~isfinite(animation_scale) || animation_scale <= 0
+    error('FREQNESS:Visualizer:AnimationScale', ...
+        'animation_scale must be one positive finite scalar.');
+end
 
 if ~islogical(plot_all) || ~isscalar(plot_all)
     error('plot_all must be one logical value (true or false).');
@@ -383,8 +401,20 @@ if animate_flag
         error(['The animation supports one frequency at a time. Disable ' ...
             'animation or provide one frequency in Patterns.frex.']);
     end
-    if ~isfield(FREQ,'ts') || isempty(FREQ.ts)
-        error('FREQ.ts is required when Patterns.animate is true.');
+    if ~isfield(FREQ,'ts') || isempty(FREQ.ts) || ~isnumeric(FREQ.ts) || ...
+            ~isreal(FREQ.ts) || ndims(FREQ.ts)>4 || ...
+            size(FREQ.ts,1)~=size(FREQ.pats,2) || ...
+            size(FREQ.ts,3)~=size(FREQ.pats,3) || ...
+            size(FREQ.ts,4)~=nsubs_patterns
+        error('FREQNESS:Visualizer:AnimationScores', ...
+            ['Animation requires FREQ.ts as components x samples x frequencies ' ...
+            'x participants, matching FREQ.pats.']);
+    end
+    if ~isfield(FREQ,'evecs') || isempty(FREQ.evecs) || ...
+            ~isnumeric(FREQ.evecs) || ~isreal(FREQ.evecs) || ...
+            ~isequal(size(FREQ.evecs),size(FREQ.pats))
+        error('FREQNESS:Visualizer:AnimationFilters', ...
+            'Animation requires unmodified FREQ.evecs matching the dimensions of FREQ.pats.');
     end
 
     if isfield(Patterns,'animation_duration') && ...
@@ -401,7 +431,7 @@ if animate_flag
     figures.animation = plot_motion_animation(FREQ,markData, ...
         idx_patterns(1),pattern_comp,Patterns.srate,Patterns.start, ...
         animation_duration,x_idx,y_idx,z_idx,bones, ...
-        pattern_frex_actual(1),frequency_unit);
+        pattern_frex_actual(1),frequency_unit,animation_scale);
 end
 
 end
@@ -580,11 +610,11 @@ end
 
 %% Helper function: Animate component backprojection and original motion
 function fig = plot_motion_animation(FREQ,markData,frequency_index,component, ...
-    srate,start_fraction,duration,x_idx,y_idx,z_idx,bones,frex,frequency_unit)
+    srate,start_fraction,duration,x_idx,y_idx,z_idx,bones,frex,frequency_unit, ...
+    animation_scale)
 
 nsubs = size(markData,3);
 npnts = min(size(markData,2),size(FREQ.ts,2));
-booster = 10;
 
 xData = markData(x_idx,1:npnts,:);
 yData = markData(y_idx,1:npnts,:);
@@ -595,17 +625,35 @@ y_component = zeros(numel(y_idx),npnts,nsubs);
 z_component = zeros(numel(z_idx),npnts,nsubs);
 
 for subi = 1:nsubs
-    this_ts = squeeze(FREQ.ts(component,1:npnts,frequency_index,subi));
-    this_ts = booster*(this_ts(:)-mean(this_ts,'omitnan'));
+    this_ts = reshape(FREQ.ts(component,1:npnts,frequency_index,subi),npnts,1);
+    this_pattern = double(FREQ.pats(:,component,frequency_index,subi));
+    this_filter = double(FREQ.evecs(:,component,frequency_index,subi));
+    if any(~isfinite(this_ts)) || any(~isfinite(this_pattern)) || ...
+            any(~isfinite(this_filter))
+        error('FREQNESS:Visualizer:AnimationFinite', ...
+            'The selected animation scores, pattern and filter must be finite.');
+    end
+    % The estimator stores p = sign_factor*S*w and s = w'*X. Dividing by
+    % w'*p removes both the arbitrary pattern polarity and its covariance
+    % gain. The resulting dual pattern satisfies w'*a = 1. Normalize the
+    % complete XYZ vector; never normalize separate coordinates/markers.
+    pattern_gain = this_filter'*this_pattern;
+    gain_tolerance = 100*eps*norm(this_filter)*norm(this_pattern);
+    if ~isfinite(pattern_gain) || abs(pattern_gain)<=gain_tolerance
+        error('FREQNESS:Visualizer:AnimationProjection', ...
+            'The selected pattern/filter pairing is zero or numerically unstable.');
+    end
+    this_pattern = this_pattern/pattern_gain;
+    this_ts = this_ts-mean(this_ts);
     ts2plot(:,subi) = this_ts;
     remeaner = mean(markData(:,1:npnts,subi),2,'omitnan');
 
     x_component(:,:,subi) = ...
-        FREQ.pats(x_idx,component,frequency_index,subi)*this_ts' + remeaner(x_idx);
+        animation_scale*this_pattern(x_idx)*this_ts' + remeaner(x_idx);
     y_component(:,:,subi) = ...
-        FREQ.pats(y_idx,component,frequency_index,subi)*this_ts' + remeaner(y_idx);
+        animation_scale*this_pattern(y_idx)*this_ts' + remeaner(y_idx);
     z_component(:,:,subi) = ...
-        FREQ.pats(z_idx,component,frequency_index,subi)*this_ts' + remeaner(z_idx);
+        animation_scale*this_pattern(z_idx)*this_ts' + remeaner(z_idx);
 end
 
 dwn = max(1,10+5*nsubs);
@@ -676,12 +724,21 @@ title(ax_time,sprintf('Component #%d activation at %.3g %s', ...
 legend(ax_time,'Location','northeastoutside')
 format_figure_axes(ax_time)
 
-format_skeleton_axes(ax_component,markData,x_idx,y_idx,z_idx)
-format_skeleton_axes(ax_original,markData,x_idx,y_idx,z_idx)
-title(ax_component,'Component backprojection','FontSize',13,'FontWeight','bold')
+% Shared equal-unit bounds include the amplified reconstruction, avoiding
+% clipping while retaining a directly comparable original-movement panel.
+component_data = zeros(size(markData,1),numel(sample_idx),nsubs);
+component_data(x_idx,:,:) = x_component;
+component_data(y_idx,:,:) = y_component;
+component_data(z_idx,:,:) = z_component;
+axis_data = cat(2,markData(:,sample_idx,:),component_data);
+format_skeleton_axes(ax_component,axis_data,x_idx,y_idx,z_idx)
+format_skeleton_axes(ax_original,axis_data,x_idx,y_idx,z_idx)
+title(ax_component,sprintf('Component backprojection (display scale %.3gx)', ...
+    animation_scale),'FontSize',13,'FontWeight','bold')
 title(ax_original,'Original movement','FontSize',13,'FontWeight','bold')
 
 for timei = idx_start:idx_end
+    frame_clock = tic;
     if ~isgraphics(fig)
         break
     end
@@ -702,7 +759,7 @@ for timei = idx_start:idx_end
             yData(:,timei,subi),zData(:,timei,subi),bones)
     end
     drawnow
-    pause(0.03)
+    pause(max(0,1/srate_animation-toc(frame_clock)))
 end
 
 end
